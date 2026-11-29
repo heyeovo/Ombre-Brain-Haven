@@ -36,8 +36,8 @@ Ombre Brain 记忆系统后端（Python FastMCP + Starlette，Brain `server.py` 
 
 - 涉及 VPS、Coolify、发布、回滚或 Dashboard/Haven 跨仓库联动时，开始前必须同时读取本文件与相邻 `ob-dashboard2/AGENTS.md`；不能只读当前仓库规则。
 - 修改 Haven 代码后运行与改动对应的测试；涉及持久化契约时至少覆盖迁移、幂等、冲突和隔离边界。
-- VPS 正式 Haven 是 Coolify 中保存 Compose 的 Service，不直接绑定 Git source；`main` 的 push 先运行 GitHub Actions `Tests`，测试成功后由 `deploy-haven` job 通过 Coolify API 把 `HAVEN_RELEASE_SHA` 更新为该次完整 commit SHA，再触发普通部署。测试失败或 pull request 不得触发正式部署，也不再以 Zeabur deployment 作为验收目标。
-- Brain 与 Gateway 的构建源共同读取必填的 `HAVEN_RELEASE_SHA`。自动发布必须继续固定完整 SHA，不得改为跟随 `main` 或 `latest`，也不得选择 `Restart (pull latest)`。自动化不可用时，才由用户在 Coolify `Ombre Brain → production → haven-test-stack → Environment Variables` 手动更新已验收的完整 SHA 后执行普通 Restart/Deploy。
-- 发布后必须查看构建/部署输出，确认目标 SHA 被采用，并等 Brain 与 Gateway 都恢复 `Running (healthy)`；只看到 GitHub push 成功不算部署完成。
-- 回滚时把 `HAVEN_RELEASE_SHA` 改回上一完整 SHA 后重新部署。旧代码可能与当前正式数据不兼容，实际回滚前必须再次取得用户确认，不得为了验证路径擅自让正式数据运行旧代码。
+- 用户于2026-11-30确认：线上早已不再使用`HAVEN_RELEASE_SHA`选择发布版本。不得要求用户查看或更新此变量，也不得沿用旧的「deploy-haven更新SHA后部署」步骤。仓库遗留的Compose及workflow不代表当前线上发布配置。
+- 用户确认的现行流程是推送`main`触发原有自动部署；获批发布后按此流程执行，不再要求用户重复提供构建来源。功能分支push不触发这条发布流程。发布后仍须确认实际版本与健康状态，不再以Zeabur deployment作为验收目标。
+- 发布后必须查看构建/部署输出，确认采用了目标版本，并等Brain与Gateway都恢复`Running (healthy)`；只看到GitHub push成功不算部署完成。
+- 回滚按当前实际部署方式选择已确认的旧版本。旧代码可能与当前正式数据不兼容，实际回滚前必须再次取得用户确认，不得为了验证路径擅自让正式数据运行旧代码。
 - 每次涉及可部署代码的任务收尾，都要主动告诉用户“本次是否需要上线”。需要上线时给出上述点击路径；不需要上线时明确说“本次不用部署”。不得默认 commit/push 已经更新 VPS。

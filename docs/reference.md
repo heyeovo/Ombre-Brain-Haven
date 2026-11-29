@@ -36,7 +36,7 @@ OMBRE_TRANSPORT=streamable-http python server.py
 |------|------|
 | `outlook_store.py` | 个人 Outlook 设备码授权、串行刷新、Graph 日历/To Do、言之资源缓存和短码映射；独立 `state_dir/outlook.sqlite` |
 | `gpt_subscription.py` | Gateway 的 GPT 订阅文字、单张图片与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
-| `gpt_ws_workers.py` | GPT 单窗前台 WS 全量试点的有界 worker 池；可信准入分流、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在 ENV_VARS.md |
+| `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |
 | `gpt_subscription_proxy.py` | Brain 的 GPT 对外入口：认证后通过既有内部地址转发至独立 Gateway，保留流式/取消语义；不持有授权或创建第二个 GPT 服务 |
 | `gpt_chat_requests.py` | GPT 聊天请求的持久准入登记、同窗并发互斥与重启后防重复执行；只存摘要/状态，不存正文。GPT 用户发送重置长沉默与后台消费唤醒机会均同登记事务提交。 |
 | `gpt_context_audit.py` | GPT 无正文审计的严格字段校验、请求对象指纹、执行阶段、真实 usage 与上游缓存/额度候选完成证据白名单投影；永久删除窗口时清除同 profile/session 证据 |
@@ -197,7 +197,7 @@ POST /auth/login  { password } → set-cookie
 
 以下均只接受 Gateway Bearer；浏览器 Cookie 无效。profile 只取 Gateway 当前 persona 的 `profile_id`，不接受客户端指定 profile。HTTP 不提供令牌导入或读取；连接状态和模型列表均 `Cache-Control: no-store`。
 
-**可选 WS 全量试点**：默认 HTTP，仅通过 [ENV_VARS](../ENV_VARS.md#GPT-订阅聊天gateway可选) 的服务端配置选择一个 profile/session 的前台请求。Gateway 从存活准入行和未删除 conversation_sessions JOIN 取得 session/persona/is_wake，不能用模型请求自报的身份；后台和未命中名单的请求保留旧 HTTP 路径。外部 responses 契约不增加 transport、session 或凭据字段，Brain 与浏览器的 SSE 保持原样。
+**默认WS全量传输**：所有GPT聊天窗口及主动唤醒统一使用WS，无需配置profile/session名单，也无需为此关闭主动唤醒；旧名单变量不再读取。仅在明确配置HTTP手动回退时使用旧传输，配置唯一维护在[ENV_VARS](../ENV_VARS.md#GPT-订阅聊天gateway可选)。Gateway从存活准入行和未删除conversation_sessions JOIN取得session/persona/is_wake，不能用模型请求自报的身份；is_wake不再决定传输方式，同一窗口的前台与唤醒请求复用相同worker身份。外部responses契约不增加transport、session或凭据字段，Brain与浏览器的SSE保持原样。
 
 WS 模式每窗/profile/persona 保留独立 Node worker，同一 worker 只处理一个命令；request_id/step 的现有准入之外，私有管道另以随机 command_id 绑定全部事件、audit_ack 和 cancel，旧命令事件导致连接作废。Node 复用正常 DevKit 授权/刷新锁，在请求前取得当前访问令牌；认证令牌变化会在下次发送前更换 WS，选择/断开账号关闭该 profile 的空闲 worker 并取消进行中调用。没有独立复制的 OAuth 存储。
 

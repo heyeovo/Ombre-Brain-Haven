@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import json
+import os
 import sqlite3
 import tempfile
 import time
@@ -21,7 +22,6 @@ class GPTWebSocketTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.temp.cleanup)
         self.env = patch.dict('os.environ', {
             'OMBRE_GPT_TRANSPORT': 'websocket_full',
-            'OMBRE_GPT_WS_SESSION_ALLOWLIST': json.dumps([{'profile_id': 'a', 'session_id': 's'}]),
         })
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -45,23 +45,30 @@ class GPTWebSocketTests(unittest.IsolatedAsyncioTestCase):
     def context(self, **changes):
         return {'session_id': 's', 'persona_id': 'p', 'is_wake': False, **changes}
 
-    def test_route_is_foreground_and_profile_session_scoped(self):
+    def test_all_windows_and_wakes_use_ws_with_isolated_identity(self):
         pool = self.service._ws
         self.assertEqual(pool.window_key('a', self.context()), ('a', 's', 'p'))
-        for profile, context in [('b', self.context()), ('a', self.context(is_wake=True)),
-                                 ('a', self.context(session_id='other')), ('a', {}), ('a', None)]:
-            self.assertIsNone(pool.window_key(profile, context))
+        self.assertEqual(pool.window_key('b', self.context()), ('b', 's', 'p'))
+        self.assertEqual(pool.window_key('a', self.context(is_wake=True)), ('a', 's', 'p'))
+        self.assertEqual(pool.window_key('a', self.context(session_id='other')), ('a', 'other', 'p'))
+        self.assertEqual(pool.window_key('a', self.context(persona_id='other')), ('a', 's', 'other'))
+        with self.assertRaises(GPTSubscriptionError):
+            pool.window_key('a', {})
+        self.assertIsNone(pool.window_key('a', None))
         with patch.dict('os.environ', {'OMBRE_GPT_TRANSPORT': 'http'}):
             other = GPTSubscriptionService(self.temp.name, key_file='key', node='node')
             self.assertIsNone(other._ws.window_key('a', self.context()))
 
-    def test_invalid_opt_in_config_never_silently_falls_back(self):
-        for settings in ({'OMBRE_GPT_TRANSPORT': 'typo'},
-                         {'OMBRE_GPT_WS_SESSION_ALLOWLIST': '[]'},
-                         {'OMBRE_GPT_WS_SESSION_ALLOWLIST': 'not json'},
-                         {'OMBRE_GPT_WS_SESSION_ALLOWLIST': '[{"profile_id":"a"}]'}):
-            with self.subTest(settings=settings), patch.dict('os.environ', settings), self.assertRaises(ValueError):
-                GPTSubscriptionService(self.temp.name, key_file='key', node='node')
+    def test_ws_is_default_and_obsolete_allowlist_is_ignored(self):
+        with patch.dict('os.environ', {'OMBRE_GPT_WS_SESSION_ALLOWLIST': 'obsolete'}):
+            os.environ.pop('OMBRE_GPT_TRANSPORT', None)
+            other = GPTSubscriptionService(self.temp.name, key_file='key', node='node')
+            self.assertEqual(other._ws.mode, 'websocket_full')
+            self.assertEqual(other._ws.window_key('a', self.context(is_wake=True)), ('a', 's', 'p'))
+
+    def test_invalid_transport_never_silently_falls_back(self):
+        with patch.dict('os.environ', {'OMBRE_GPT_TRANSPORT': 'typo'}), self.assertRaises(ValueError):
+            GPTSubscriptionService(self.temp.name, key_file='key', node='node')
 
     async def test_reuse_is_serial_and_cross_window_workers_do_not_mix(self):
         pool = self.service._ws
@@ -108,7 +115,7 @@ class GPTWebSocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0]['error']['code'], 'cancelled')
         self.service._spawn.assert_not_awaited()
 
-    async def test_stream_ack_and_terminal_release_allow_reuse(self):
+    async def test_frontend_and_wake_streams_share_audited_worker(self):
         pool = self.service._ws
         records = []
         events = ['request', 'receipt', 'completed']
@@ -118,11 +125,11 @@ class GPTWebSocketTests(unittest.IsolatedAsyncioTestCase):
             return {'type': kind, 'command_id': pool.command_id(process),
                     **({'body_hash': 'a'*64, 'transportEvidence': {'mode': 'websocket_full'}} if kind == 'request' else {})}
         self.service._read = read
-        for request_id in ('r1', 'r2'):
+        for request_id, is_wake in (('r1', False), ('r2', True)):
             events[:] = ['request', 'receipt', 'completed']
             self.service.reserve('a', request_id)
             output = [e async for e in self.service.stream('a', request_id, {}, audit={
-                'body_hash': 'a'*64, 'record': records.append, 'window': self.context()})]
+                'body_hash': 'a'*64, 'record': records.append, 'window': self.context(is_wake=is_wake)})]
             self.assertEqual(output[-1]['type'], 'completed')
             self.assertNotIn('command_id', output[-1])
         self.assertEqual(len(self.processes), 1)

@@ -1,6 +1,6 @@
 # 环境变量参考
 
-运行 Haven 本身不强制任何环境变量；但部署和部分能力有条件必填：Coolify Compose 必须填 `HAVEN_RELEASE_SHA`，启用 CC 唤醒调度需要下文「CC 主动唤醒 runner」两项。推荐只设置前 4 个核心密钥变量，其余配置通过 `config.yaml` 管理（支持 Dashboard 热更新，重启不丢失）。
+运行Haven本身不强制任何环境变量；部分能力有条件必填，例如启用CC唤醒调度需要下文「CC主动唤醒runner」两项。线上已不再使用`HAVEN_RELEASE_SHA`选择发布版本，无需配置或更新该变量。推荐只设置前4个核心密钥变量，其余配置通过`config.yaml`管理（支持Dashboard热更新，重启不丢失）。
 
 ## 核心密钥（建议设置）
 
@@ -17,8 +17,7 @@
 |--------|------|------|
 | `OMBRE_GPT_KEY_FILE` | 未启用 | Gateway 与 Node 管理命令使用的独立密钥文件**绝对路径**。内容为一个 base64 编码的随机 32 字节 AES 密钥；Linux 下必须为普通文件、仅所有者可读（0400/0600），不能放在整个 buckets 数据目录内。通过单独 secret 挂载提供并独立备份，不提交 Git、不把密钥值放环境变量或日志。路径示例 `/run/secrets/haven-gpt-key` 仅为方案示例，并非当前线上配置。未设置时 GPT 功能关闭，原有线路不受影响。 |
 | `OMBRE_GPT_LOCAL_KEY_FILE` | 未设置 | 仅非 Windows 本机 `login-transfer.mjs` 使用；同样是独立的 base64 32 字节密钥文件绝对路径，放在 `.local-auth` 目录外。Windows 辅助登录自动使用当前用户 DPAPI，不使用此变量。不是 Gateway 配置，也不可把 Windows 密文搬到 Linux。 |
-| `OMBRE_GPT_TRANSPORT` | `http` | 仅 Gateway 读取：`http` 保留原一次性调用；`websocket_full` 为指定的单个前台窗口启用同连接 WS 全量发送，不使用 previous_response_id。其他值使服务启动失败。修改服务端配置须重启生效，不改变模型 input 的组装。 |
-| `OMBRE_GPT_WS_SESSION_ALLOWLIST` | `[]` | 仅上项为 `websocket_full` 时读取；必须是恰好一个 `{profile_id,session_id}` 对象的 JSON 数组，例如 `[{"profile_id":"example-profile","session_id":"example-session"}]`，此处仅示例，不是线上真实值。profile/session 来自可信准入记录，后台唤醒固定不命中。缺失、空名单、多个窗口或格式错误使 WS 模式启动失败。HTTP 模式不读取名单。关闭试点时将模式恢复 `http` 后按原排空流程部署，不能把进行中 WS 请求自动重发为 HTTP。 |
+| `OMBRE_GPT_TRANSPORT` | `websocket_full` | 仅Gateway读取。默认所有GPT聊天窗口及主动唤醒统一使用同连接WS全量发送，不使用previous_response_id，无需配置窗口名单。仅需手动回退时设置`http`，之后的新请求走原HTTP路径；不自动重发或切换进行中请求。其他值使服务启动失败，修改须重启生效。 |
 
 授权密文布局、唯一刷新责任和接口见 [reference](docs/reference.md#GPT-订阅授权与传输gateway)；初始化及交接步骤见 [管理工具说明](integrations/gpt_subscription/README.md)。不配置长期固定 access token，也不继承 Platform API Key 作为备用付款线路。
 
@@ -131,11 +130,7 @@
 
 ### Coolify VPS Compose 栈固定值
 
-`compose.coolify.test.yml` 为当前 VPS `haven-test-stack` 显式设置以下运行时值；文件名、资源名和历史挂载路径中的 `test` 为迁移兼容名称，不代表它仍是非正式数据栈：
-
-| 变量名 | 默认 | 说明 |
-|--------|------|------|
-| `HAVEN_RELEASE_SHA` | — | Coolify Compose 专用的发布版本；必须填写完整 Git commit SHA。Brain 与 Gateway 共用此值，变量为空时 `${HAVEN_RELEASE_SHA:?}` 会阻止部署。该值只用于选择构建源，不注入运行中的容器 |
+`compose.coolify.test.yml`保留旧配置供追溯，不能代替Coolify当前线上配置。用户于2026-11-30确认线上早已不使用`HAVEN_RELEASE_SHA`选择发布版本；该变量不是当前部署必填项，不要求用户查看或更新。下列为既有运行时约定，实际注入以Coolify配置为准；文件名、资源名和历史挂载路径中的`test`为迁移兼容名称，不代表它仍是非正式数据栈：
 
 - Brain：`OMBRE_TRANSPORT=streamable-http`、`OMBRE_PORT=8000`、`OMBRE_BUCKETS_DIR=/data`、`OMBRE_STATE_DIR=/state`、`OMBRE_RUNTIME_CONFIG_PATH=/state/config.runtime.yaml`。
 - 若启用两项自动化的 Pro 路线，Brain 还需注入 `OMBRE_AUTOMATION_PRO_RUNNER_URL` 与 `OMBRE_AUTOMATION_PRO_RUNNER_TOKEN`；Dashboard Application 只需注入同一个 `OMBRE_AUTOMATION_PRO_RUNNER_TOKEN`。
@@ -143,7 +138,7 @@
 - Gateway：`OMBRE_GATEWAY_HOST=0.0.0.0`、`OMBRE_GATEWAY_PORT=8010`，并与 Brain 共用 `/data` 和 `/state`。
 - Brain 通过 `OMBRE_GATEWAY_ADMIN_URL=http://haven-gateway:8010/api/config` 使用内部服务名连接 Gateway。
 - 密钥变量只从 Coolify 环境注入；Compose 文件不包含真实值。上游模型密钥只允许注入 Gateway，Brain / Dashboard 不得接收。该栈不发布宿主机端口。
-- Coolify Service 不直接绑定 Git source；`main` 的 push 在 GitHub Actions 测试成功后，通过 Coolify API 自动把 `HAVEN_RELEASE_SHA` 更新为本次完整 commit SHA 并触发部署。测试失败和 pull request 不发布；自动化不可用时可手动填写已验收 SHA 后 Restart/Redeploy。回滚时把它改回上一完整 SHA 后重新部署。
+- 现行发布流程为推送`main`触发原有自动部署，无需手动更新SHA变量或重复核对构建来源；回滚另行确认，版本与健康验收见README「Coolify VPS Compose栈」。
 
 ## ChatGPT OAuth（Headless 模式）
 

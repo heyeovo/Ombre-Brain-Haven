@@ -1,4 +1,4 @@
-"""Disposable, bounded workers for the explicitly opted-in foreground window."""
+"""Disposable, bounded WebSocket workers for GPT chats and proactive wakes."""
 from __future__ import annotations
 
 import asyncio
@@ -30,31 +30,18 @@ class GPTWebSocketWorkers:
     def __init__(self, service):
         self.service = service
         self.workers = {}
-        self.mode = os.environ.get("OMBRE_GPT_TRANSPORT", "http")
+        self.mode = os.environ.get("OMBRE_GPT_TRANSPORT", "websocket_full")
         if self.mode not in {"http", "websocket_full"}:
             raise ValueError("invalid OMBRE_GPT_TRANSPORT")
-        self.allowed = set()
-        if self.mode == "websocket_full":
-            try:
-                entries = json.loads(os.environ.get("OMBRE_GPT_WS_SESSION_ALLOWLIST", "[]"))
-                if not isinstance(entries, list) or len(entries) != 1:
-                    raise ValueError()
-                for entry in entries:
-                    if (not isinstance(entry, dict) or set(entry) != {"profile_id", "session_id"}
-                            or any(not isinstance(v, str) or not v.strip() or len(v) > 200 for v in entry.values())):
-                        raise ValueError()
-                    self.allowed.add((entry["profile_id"], entry["session_id"]))
-            except (ValueError, TypeError):
-                raise ValueError("invalid OMBRE_GPT_WS_SESSION_ALLOWLIST; exactly one window is required") from None
 
     def window_key(self, profile, context):
-        if (self.mode != "websocket_full" or not isinstance(context, dict) or context.get("is_wake") is not False
-                or (profile, context.get("session_id")) not in self.allowed):
+        if self.mode != "websocket_full" or not isinstance(context, dict):
             return None
+        session = context.get("session_id")
         persona = context.get("persona_id")
-        if not isinstance(persona, str) or not persona:
+        if any(not isinstance(value, str) or not value for value in (session, persona)):
             raise GPTSubscriptionError("invalid_profile", "GPT 窗口身份无效。", 409)
-        return profile, context["session_id"], persona
+        return profile, session, persona
 
     def command_id(self, process):
         return next((w.command_id for w in self.workers.values() if w.process is process), None)

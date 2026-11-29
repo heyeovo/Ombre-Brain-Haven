@@ -315,7 +315,7 @@ GPT 订阅传输层为可选能力，仅供本人非商业使用。Gateway 通�
 
 Dashboard 经 Brain 访问 GPT 时，`/gateway/api/gpt-subscription/*` 使用现有 Gateway 内部连接转发到独立 Gateway，保留流式和取消行为。Brain 不另存授权或启动第二个 GPT 传输实例，也不需要挂载 GPT 密钥。GPT 上下文审计复用现有面板，在 Haven 持久保存无正文的发送前指纹并关联真实用量；记录缺失或送达未知时明确保留未知，契约见 [reference](docs/reference.md#GPT-订阅授权与传输gateway)。
 
-上游传输默认仍是 HTTP；可通过[服务端试点配置](ENV_VARS.md#GPT-订阅聊天gateway可选)仅对一个指定窗口的前台请求启用 WebSocket 全量发送。同窗跨轮与工具步骤复用连接，每次仍发送完整输入；后台唤醒与其他窗口维持 HTTP。连接只属可丢弃运行态，聊天事实仍在 Haven 数据库；断线、取消、工具或保存状态不明时不会自动重发生成或重做工具，也不会静默降级为 HTTP。此能力需单独部署并配置后才生效，不代表真实长聊天缓存收益已验收。
+GPT上游传输默认使用WebSocket全量发送，所有聊天窗口及主动唤醒统一走同一条传输路径，无需配置profile/session名单或为此关闭主动唤醒。同窗跨轮、主动唤醒与工具步骤复用连接，每次仍发送完整输入；不同profile/session/persona保持隔离。连接只属可丢弃运行态，聊天事实仍在Haven数据库；断线、取消、工具或保存状态不明时不会自动重发生成或重做工具，也不会静默降级为HTTP。如需手动回退，使用[传输配置](ENV_VARS.md#GPT-订阅聊天gateway可选)；正常使用无需新增环境变量。默认行为随新版部署生效，不代表真实长聊天缓存收益已验收。
 
 启用前须人工确认 Gateway 实际持久卷、运行账号及可信 profile，按 [环境变量要求](ENV_VARS.md#GPT-订阅聊天gateway可选)准备独立密钥 secret，再按[管理工具说明](integrations/gpt_subscription/README.md)在本机登录并通过 SSH stdin 交接。镜像包含固定版本的 DevKit 和 Node；CI 会构建并测试辅助进程。授权密文和 host ID 随 buckets 私有子目录持久化，密钥需单独挂载与备份；缺少或更换密钥不会自动清空已有授权。当前传输接口要求单个 Gateway worker/实例负责该数据卷；不要启动共享该卷的第二个 Gateway。上线仍按现有分支验收和完整 SHA 发布流程进行。
 
@@ -364,7 +364,7 @@ docker compose -f compose.hk.yml up -d --build
 
 ### Coolify VPS Compose 栈
 
-[`compose.coolify.test.yml`](compose.coolify.test.yml) 最初用于迁移隔离测试，现归档 VPS 正式 `haven-test-stack` 的非秘密 Compose 配置；资源名和历史 `haven-test` 路径为避免迁移后改名风险而保留。它固定创建 `haven-brain` 与 `haven-gateway` 两个服务，让 Brain 通过内部服务名 `http://haven-gateway:8010` 访问 Gateway，并且不发布宿主机端口；公网域名由 Coolify 单独配置。
+[`compose.coolify.test.yml`](compose.coolify.test.yml)保留旧Compose配置供追溯，其中的SHA构建方式已不用于当前线上发布，不能把该文件当作Coolify现行配置。资源名和历史`haven-test`路径为避免迁移后改名风险而保留。Brain与Gateway的实际服务配置以Coolify为准。
 
 该栈保留以下持久化约定：
 
@@ -374,7 +374,7 @@ docker compose -f compose.hk.yml up -d --build
 /srv/ob-data/haven-test/config  → /config
 ```
 
-Gateway 首次启动时会把镜像内的基础配置初始化为 `/config/config.yaml`；Brain 只读该持久配置。运行时配置仍写入 `/state/config.runtime.yaml`。部署文件要求在 Coolify 中设置非秘密的 `HAVEN_RELEASE_SHA`，Brain 与 Gateway 的构建源共同引用这个完整 Git commit SHA；变量为空时 Compose 校验会直接失败，不会退回 `main`。Coolify Service 不直接绑定 Git source；`main` 的 push 通过 GitHub Actions 运行测试，测试成功后自动把 `HAVEN_RELEASE_SHA` 更新为本次完整 SHA 并触发部署。测试失败和 pull request 不部署；自动化不可用时仍可手动填写已验收 SHA 后 Restart/Redeploy，回滚时改回上一完整 SHA。
+Gateway首次启动时会把镜像内的基础配置初始化为`/config/config.yaml`；Brain只读该持久配置。运行时配置仍写入`/state/config.runtime.yaml`。用户于2026-11-30确认：线上已不再使用`HAVEN_RELEASE_SHA`选择发布版本，无需查看或更新该变量。现行发布流程为推送`main`触发原有自动部署，不沿用旧的SHA变量更新步骤，也不要求用户重复核对构建来源。回滚需另行确认，并按当前部署配置执行。部署后以构建/部署输出确认目标版本，并确认Brain与Gateway健康；分支push本身不表示已上线。
 
 上游模型密钥只注入 Gateway 服务；Brain 与 Dashboard 不得接收 `OMBRE_GATEWAY_UPSTREAM_API_KEY` 或各 provider 的真实 key。多 upstream 应通过各自的 `api_key_env` 引用 Gateway 私密环境项。
 

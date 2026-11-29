@@ -36,6 +36,7 @@ OMBRE_TRANSPORT=streamable-http python server.py
 |------|------|
 | `outlook_store.py` | 个人 Outlook 设备码授权、串行刷新、Graph 日历/To Do、言之资源缓存和短码映射；独立 `state_dir/outlook.sqlite` |
 | `gpt_subscription.py` | Gateway 的 GPT 订阅文字、单张图片与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
+| `gpt_ws_workers.py` | GPT 单窗前台 WS 全量试点的有界 worker 池；可信准入分流、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在 ENV_VARS.md |
 | `gpt_subscription_proxy.py` | Brain 的 GPT 对外入口：认证后通过既有内部地址转发至独立 Gateway，保留流式/取消语义；不持有授权或创建第二个 GPT 服务 |
 | `gpt_chat_requests.py` | GPT 聊天请求的持久准入登记、同窗并发互斥与重启后防重复执行；只存摘要/状态，不存正文。GPT 用户发送重置长沉默与后台消费唤醒机会均同登记事务提交。 |
 | `gpt_context_audit.py` | GPT 无正文审计的严格字段校验、请求对象指纹、执行阶段、真实 usage 与上游缓存/额度候选完成证据白名单投影；永久删除窗口时清除同 profile/session 证据 |
@@ -195,6 +196,16 @@ POST /auth/login  { password } → set-cookie
 ### GPT 订阅授权与传输（Gateway）
 
 以下均只接受 Gateway Bearer；浏览器 Cookie 无效。profile 只取 Gateway 当前 persona 的 `profile_id`，不接受客户端指定 profile。HTTP 不提供令牌导入或读取；连接状态和模型列表均 `Cache-Control: no-store`。
+
+**可选 WS 全量试点**：默认 HTTP，仅通过 [ENV_VARS](../ENV_VARS.md#GPT-订阅聊天gateway可选) 的服务端配置选择一个 profile/session 的前台请求。Gateway 从存活准入行和未删除 conversation_sessions JOIN 取得 session/persona/is_wake，不能用模型请求自报的身份；后台和未命中名单的请求保留旧 HTTP 路径。外部 responses 契约不增加 transport、session 或凭据字段，Brain 与浏览器的 SSE 保持原样。
+
+WS 模式每窗/profile/persona 保留独立 Node worker，同一 worker 只处理一个命令；request_id/step 的现有准入之外，私有管道另以随机 command_id 绑定全部事件、audit_ack 和 cancel，旧命令事件导致连接作废。Node 复用正常 DevKit 授权/刷新锁，在请求前取得当前访问令牌；认证令牌变化会在下次发送前更换 WS，选择/断开账号关闭该 profile 的空闲 worker 并取消进行中调用。没有独立复制的 OAuth 存储。
+
+最多 8 个 worker；空闲 10 分钟自动回收，worker 或 WS 达 55 分钟在下一请求准备时重建。满额只能回收空闲连接，全部忙碌时拒绝。新请求可以全量建连；已发出请求无论是否已有首字，断线/超时/取消均不得自动重发或自动改 HTTP；工具和保存未知继续沿既有核对路径。正常终态前不复用，错误/异常/取消销毁 worker；停服沿既有取消/排空流程关闭活动与空闲进程。池、锁和 socket 仅进程内运行态，不建数据库连接状态表，不发送模型请求保活。
+
+`integrations/gpt_subscription/websocket.mjs` 只负责官方 `wss://api.openai.com/v1/responses` 的 response.create、事件校验及白名单元数据。每次完整传入现有模型输入，不带 stream/background/previous_response_id；store=false。原生工具输出仅交回 runner 一次，下一工具步骤仍发送完整输入。响应开始事件为回执，完成事件必须有匹配响应 ID、completed 状态及输出数组；缺失 usage 保持未知，不从发送字节数推算节省。
+
+WS 的发送前证据在现有 `audit_json` 增加可选 `transport_evidence={version:1,mode:"websocket_full",wire_hash,socket_id}`，仅允许这四个字段；wire_hash 是完整 response.create 对象按原 SHA-256 排序 JSON 算法的摘要，socket_id 是不含账号/令牌的随机连接 ID。原 snapshot.body_hash 继续表示兼容旧客户端的规范模型请求对象（含 store=false/stream=true），WS 发送前仍核对它；它与剔除 stream、加上 type 的实际 WS 载荷摘要不是同一表示，不能混称。私有 request 事件把两者一起持久化，audit_ack 后才发 WS。旧 HTTP 记录和 snapshot v1 不改义、不回填，无新表列、无正文副本；真实完成 usage/cache/quota 继续沿既有白名单。WS receipt 来自响应开始事件，未提供官方请求 ID 时保持未知。
 
 Dashboard 使用 Brain 入口时走下列转发路径，方法和正文保持 Gateway 契约：
 

@@ -17,6 +17,8 @@
 |--------|------|------|
 | `OMBRE_GPT_KEY_FILE` | 未启用 | Gateway 与 Node 管理命令使用的独立密钥文件**绝对路径**。内容为一个 base64 编码的随机 32 字节 AES 密钥；Linux 下必须为普通文件、仅所有者可读（0400/0600），不能放在整个 buckets 数据目录内。通过单独 secret 挂载提供并独立备份，不提交 Git、不把密钥值放环境变量或日志。路径示例 `/run/secrets/haven-gpt-key` 仅为方案示例，并非当前线上配置。未设置时 GPT 功能关闭，原有线路不受影响。 |
 | `OMBRE_GPT_LOCAL_KEY_FILE` | 未设置 | 仅非 Windows 本机 `login-transfer.mjs` 使用；同样是独立的 base64 32 字节密钥文件绝对路径，放在 `.local-auth` 目录外。Windows 辅助登录自动使用当前用户 DPAPI，不使用此变量。不是 Gateway 配置，也不可把 Windows 密文搬到 Linux。 |
+| `OMBRE_GPT_TRANSPORT` | `http` | 仅 Gateway 读取：`http` 保留原一次性调用；`websocket_full` 为指定的单个前台窗口启用同连接 WS 全量发送，不使用 previous_response_id。其他值使服务启动失败。修改服务端配置须重启生效，不改变模型 input 的组装。 |
+| `OMBRE_GPT_WS_SESSION_ALLOWLIST` | `[]` | 仅上项为 `websocket_full` 时读取；必须是恰好一个 `{profile_id,session_id}` 对象的 JSON 数组，例如 `[{"profile_id":"example-profile","session_id":"example-session"}]`，此处仅示例，不是线上真实值。profile/session 来自可信准入记录，后台唤醒固定不命中。缺失、空名单、多个窗口或格式错误使 WS 模式启动失败。HTTP 模式不读取名单。关闭试点时将模式恢复 `http` 后按原排空流程部署，不能把进行中 WS 请求自动重发为 HTTP。 |
 
 授权密文布局、唯一刷新责任和接口见 [reference](docs/reference.md#GPT-订阅授权与传输gateway)；初始化及交接步骤见 [管理工具说明](integrations/gpt_subscription/README.md)。不配置长期固定 access token，也不继承 Platform API Key 作为备用付款线路。
 

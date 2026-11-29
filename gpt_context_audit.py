@@ -150,6 +150,14 @@ def apply_event(record, event):
         connection_id = event.get('connection_id')
         if isinstance(connection_id, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,200}', connection_id):
             record['connection_id'] = connection_id
+        if 'transportEvidence' in event:
+            transport = event['transportEvidence']
+            if (not isinstance(transport, dict) or set(transport) != {'version', 'mode', 'wire_hash', 'socket_id'}
+                    or type(transport['version']) is not int or transport['version'] != 1 or transport['mode'] != 'websocket_full'
+                    or not isinstance(transport['wire_hash'], str) or not re.fullmatch(r'[a-f0-9]{64}', transport['wire_hash'])
+                    or not isinstance(transport['socket_id'], str) or not re.fullmatch(r'[a-f0-9]{32}', transport['socket_id'])):
+                raise ValueError('invalid transport evidence')
+            record['transport_evidence'] = dict(transport)
     elif kind == "receipt":
         record["acknowledged_at"] = now()
     elif kind == "tool_continuation":

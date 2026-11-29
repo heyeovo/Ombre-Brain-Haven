@@ -126,9 +126,11 @@ export interface StreamResponseOptions {
   expectedProfileId?: string;
   signal?: AbortSignal;
   onDelta?: (delta: string) => void;
-  // Haven audit: awaited before the HTTP call; private-pipe acknowledgement is durable.
+  // Haven audit: awaited before model send; private-pipe acknowledgement is durable.
   expectedRequestHash?: string;
-  onRequest?: (value: { body_hash: string; connection_id?: string }) => Promise<void>;
+  onRequest?: (value: { body_hash: string; connection_id?: string; transportEvidence?: { version: 1; mode: "websocket_full"; wire_hash: string; socket_id: string } }) => Promise<void>;
+  // Haven-only in-process adapter. Never deserialized from an external request.
+  responseTransport?: (accessToken: string, options: StreamResponseOptions, signal: AbortSignal) => Promise<{ text: string }>;
   onReceipt?: (value: { requestId?: string }) => void;
   onToolContinuation?: (items: unknown[]) => void;
   // Haven modification 2026-11-15: terminal metadata, never credentials or raw responses.

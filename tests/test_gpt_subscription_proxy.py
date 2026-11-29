@@ -202,7 +202,7 @@ class GPTSubscriptionProxyTest(unittest.IsolatedAsyncioTestCase):
                             try:
                                 response = await client.get(self.path("models"))
                                 break
-                            except httpx.ConnectError:
+                            except (httpx.ConnectError, httpx.ConnectTimeout):
                                 if process.returncode is not None or asyncio.get_running_loop().time() >= deadline:
                                     self.fail("Brain failed to start: " + "\n".join(log.read_text(errors="replace").splitlines()[-10:]))
                                 await asyncio.sleep(0.1)

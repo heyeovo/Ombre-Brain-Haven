@@ -148,6 +148,17 @@ class GPTChatRequests:
                   time.time() + self.LEASE_SECONDS, int(body.get("wake") is True)))
             return {"ok": True}
 
+    def transport_context(self, profile_id, request_id):
+        """Server-owned admission identity, never copied from the model request."""
+        with self._connect() as conn:
+            row = conn.execute('''SELECT r.*, s.persona_id, s.deleted_at
+                FROM gpt_chat_requests r JOIN conversation_sessions s
+                ON s.profile_id=r.profile_id AND s.session_id=r.session_id
+                WHERE r.profile_id=? AND r.request_id=?''', (profile_id, request_id)).fetchone()
+        if not row or self._status(row) != 'running' or row['deleted_at']:
+            return None
+        return {'session_id': row['session_id'], 'persona_id': row['persona_id'], 'is_wake': bool(row['is_wake'])}
+
     def audit(self, profile_id, request_id, step=0):
         with self._connect() as conn:
             row = conn.execute('SELECT * FROM gpt_chat_requests WHERE profile_id=? AND request_id=?',

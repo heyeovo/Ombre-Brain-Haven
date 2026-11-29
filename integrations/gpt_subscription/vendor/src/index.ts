@@ -334,10 +334,10 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
         if (options.expectedProfileId && options.expectedProfileId !== session.profileId) {
           throw new ChatGPTError("connection_changed", "ChatGPT connection changed during the tool turn.");
         }
-        return streamResponse(accessToken, {
+        return (options.responseTransport ?? streamResponse)(accessToken, {
           ...options,
-          ...(options.tools && options.onRequest ? {
-            onRequest: ({ body_hash }) => options.onRequest!({ body_hash, connection_id: session.profileId }),
+          ...((options.tools || options.responseTransport) && options.onRequest ? {
+            onRequest: (value) => options.onRequest!({ ...value, connection_id: session.profileId }),
           } : {}),
         }, signal);
       }, options.signal);

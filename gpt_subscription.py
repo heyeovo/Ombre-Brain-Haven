@@ -162,6 +162,8 @@ class GPTSubscriptionService:
         self._processes: set[asyncio.subprocess.Process] = set()
         self._changing: set[str] = set()
         self._closing = False
+        from gpt_ws_workers import GPTWebSocketWorkers
+        self._ws = GPTWebSocketWorkers(self)
 
     @staticmethod
     def scope(profile_id: str) -> str:
@@ -209,10 +211,11 @@ class GPTSubscriptionService:
         return process
 
     @staticmethod
-    async def _signal_cancel(process):
+    async def _signal_cancel(process, command_id=None):
         if process.returncode is None and process.stdin and not process.stdin.is_closing():
             try:
-                process.stdin.write(b'{"cancel":true}\n')
+                process.stdin.write((json.dumps({"cancel": True, "command_id": command_id}) + "\n").encode()
+                                    if command_id else b'{"cancel":true}\n')
                 await process.stdin.drain()
             except (OSError, ConnectionError):
                 pass
@@ -257,6 +260,7 @@ class GPTSubscriptionService:
                 for profile, request_id in list(self._running):
                     if profile == profile_id:
                         await self.cancel(profile, request_id)
+                await self._ws.close_idle(profile_id)
             process = await self._spawn(profile_id, {"op": op, **params})
             event = await self._read(process)
             if event["type"] == "error":
@@ -289,20 +293,31 @@ class GPTSubscriptionService:
         released = False
         audit_started = False
         audit_receipt = False
+        worker = None
         try:
             if key not in self._running:
                 raise GPTSubscriptionError("request_not_reserved", "请求未登记。", 409)
             if key in self._cancelled:
                 yield {"type": "error", "request_id": request_id, "error": public_error({"code": "cancelled", "message": "已停止回复。", "retryable": False})}
                 return
-            process = await self._spawn(profile_id, {"op": "stream", "request": request,
+            command = {"op": "stream", "request": request,
                 **({"audit_hash": audit["body_hash"]} if audit else {}),
-                **({"expected_connection_id": audit["connection_id"]} if audit and audit.get("connection_id") else {})})
+                **({"expected_connection_id": audit["connection_id"]} if audit and audit.get("connection_id") else {})}
+            window = self._ws.window_key(profile_id, audit.get('window') if audit else None)
+            if window:
+                worker = await self._ws.acquire(window, command)
+                process = worker.process
+            else:
+                process = await self._spawn(profile_id, command)
             self._running[key] = process
             if key in self._cancelled:
-                await self._signal_cancel(process)
+                await self._signal_cancel(process, worker.command_id if worker else None)
             while not terminal:
                 event = await self._read(process)
+                if worker and event.pop('command_id', None) != worker.command_id:
+                    raise GPTSubscriptionError('request_mismatch', 'GPT 工作进程响应标识不匹配。')
+                if worker and event['type'] == 'request' and 'transportEvidence' not in event:
+                    raise GPTSubscriptionError('audit_mismatch', 'GPT WebSocket 请求缺少载荷审计。')
                 if event["type"] not in {"delta", "request", "receipt", "tool_continuation", *TERMINAL}:
                     raise GPTSubscriptionError("transport_error", "GPT 回复事件无效。")
                 if audit and ((event['type'] == 'receipt' and not audit_started) or
@@ -313,7 +328,8 @@ class GPTSubscriptionService:
                         raise GPTSubscriptionError('audit_unexpected', 'GPT 审计状态不匹配。')
                     audit['record'](event)
                     if event['type'] == 'request':
-                        process.stdin.write(b'{"audit_ack":true}\n')
+                        process.stdin.write((json.dumps({'audit_ack': True, 'command_id': worker.command_id}) + '\n').encode()
+                                            if worker else b'{"audit_ack":true}\n')
                         await process.stdin.drain()
                         audit_started = True
                     else:
@@ -331,7 +347,10 @@ class GPTSubscriptionService:
                 if terminal:
                     # Let a tool continuation reserve this request before the
                     # client closes the completed SSE response.
-                    await self._stop(process)
+                    if worker:
+                        await self._ws.release(worker, event['type'] == 'completed' and key not in self._cancelled)
+                    else:
+                        await self._stop(process)
                     process = None
                     self._running.pop(key, None)
                     self._cancelled.discard(key)
@@ -346,7 +365,10 @@ class GPTSubscriptionService:
             if not released:
                 try:
                     if process:
-                        await self._stop(process)
+                        if worker:
+                            await self._ws.release(worker, False)
+                        else:
+                            await self._stop(process)
                 finally:
                     self._running.pop(key, None)
                     self._cancelled.discard(key)
@@ -358,12 +380,13 @@ class GPTSubscriptionService:
         self._cancelled.add(key)
         process = self._running[key]
         if process:
-            await self._signal_cancel(process)
+            await self._signal_cancel(process, self._ws.command_id(process))
         return {"ok": True, "cancel_requested": True, "request_id": request_id}
 
     async def close(self):
         self._closing = True
         await asyncio.gather(*(self.cancel(*key) for key in list(self._running)))
+        await self._ws.close_idle()
         processes = list(self._processes)
         await asyncio.gather(*(self._signal_cancel(process) for process in processes))
         # Active call/stream tasks own their readers and normal cleanup. Do not

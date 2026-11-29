@@ -315,6 +315,8 @@ GPT 订阅传输层为可选能力，仅供本人非商业使用。Gateway 通�
 
 Dashboard 经 Brain 访问 GPT 时，`/gateway/api/gpt-subscription/*` 使用现有 Gateway 内部连接转发到独立 Gateway，保留流式和取消行为。Brain 不另存授权或启动第二个 GPT 传输实例，也不需要挂载 GPT 密钥。GPT 上下文审计复用现有面板，在 Haven 持久保存无正文的发送前指纹并关联真实用量；记录缺失或送达未知时明确保留未知，契约见 [reference](docs/reference.md#GPT-订阅授权与传输gateway)。
 
+上游传输默认仍是 HTTP；可通过[服务端试点配置](ENV_VARS.md#GPT-订阅聊天gateway可选)仅对一个指定窗口的前台请求启用 WebSocket 全量发送。同窗跨轮与工具步骤复用连接，每次仍发送完整输入；后台唤醒与其他窗口维持 HTTP。连接只属可丢弃运行态，聊天事实仍在 Haven 数据库；断线、取消、工具或保存状态不明时不会自动重发生成或重做工具，也不会静默降级为 HTTP。此能力需单独部署并配置后才生效，不代表真实长聊天缓存收益已验收。
+
 启用前须人工确认 Gateway 实际持久卷、运行账号及可信 profile，按 [环境变量要求](ENV_VARS.md#GPT-订阅聊天gateway可选)准备独立密钥 secret，再按[管理工具说明](integrations/gpt_subscription/README.md)在本机登录并通过 SSH stdin 交接。镜像包含固定版本的 DevKit 和 Node；CI 会构建并测试辅助进程。授权密文和 host ID 随 buckets 私有子目录持久化，密钥需单独挂载与备份；缺少或更换密钥不会自动清空已有授权。当前传输接口要求单个 Gateway worker/实例负责该数据卷；不要启动共享该卷的第二个 Gateway。上线仍按现有分支验收和完整 SHA 发布流程进行。
 
 ### 推荐：交互式脚本

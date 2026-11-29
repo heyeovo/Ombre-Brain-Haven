@@ -2731,6 +2731,11 @@ class GatewayService:
                     audit = {'body_hash': evidence['snapshot']['body_hash'],
                              'record': lambda event: registry.audit_event(profile_id, request_id, event, step) if step else registry.audit_event(profile_id, request_id, event),
                              **({'connection_id': evidence['connection_id']} if step else {})}
+                    if getattr(getattr(service, '_ws', None), 'mode', 'http') == 'websocket_full':
+                        context = registry.transport_context(profile_id, request_id)
+                        if not context:
+                            raise GPTSubscriptionError('audit_mismatch', 'GPT 窗口准入已失效。', 409)
+                        audit['window'] = context
                 service.reserve(profile_id, request_id)
 
                 async def events():

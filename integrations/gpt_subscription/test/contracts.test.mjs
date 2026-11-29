@@ -16,6 +16,53 @@ import { streamResponse } from '../vendor/dist/responses.js';
 const scope = (value) => createHash('sha256').update(value).digest('hex');
 const { privateKey, publicKey } = await generateKeyPair('RS256');
 const jwk = { ...await exportJWK(publicKey), kid: 'haven-test', alg: 'RS256', use: 'sig' };
+
+test('persistent helper reuses authenticated WS across full-input commands and rejects stale acknowledgements', async t => {
+  const canonical = value => Array.isArray(value) ? `[${value.map(canonical).join(',')}]`
+    : value && typeof value==='object' ? `{${Object.keys(value).sort().map(k=>`${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}` : JSON.stringify(value);
+  for(const stale of [false,true]) {
+    const f=await fixture(t);await seed(f);
+    const callsFile=join(f.directory,'ws-calls');await writeFile(callsFile,'');
+    const requests=[{model:'test-model',input:[{role:'user',content:'original'}]},
+      {model:'test-model',input:[{role:'user',content:'original'},{role:'assistant',content:'synthetic reply'},{role:'user',content:'next'}]}];
+    const commands=requests.map((request,i)=>({op:'stream',transport:'websocket_full',persistent:true,command_id:String(i+1).repeat(32),request,
+      audit_hash:createHash('sha256').update(canonical({...request,store:false,stream:true})).digest('hex')}));
+    const received=await new Promise((accept,reject)=>{
+      const child=spawn(process.execPath,['--import',pathToFileURL(resolve('test/mock-openai.mjs')).href,
+        '--import',pathToFileURL(resolve('test/mock-websocket.mjs')).href,resolve('helper.mjs')],{env:{...process.env,
+          HAVEN_GPT_ROOT:f.root,HAVEN_GPT_SCOPE:scope('profile-a'),OMBRE_GPT_KEY_FILE:f.keyFile,
+          HAVEN_TEST_FIXTURE:f.mockPath,HAVEN_TEST_WS_CALLS:callsFile},stdio:['pipe','pipe','pipe']});
+      const output=[];let stderr='';
+      const timer=setTimeout(()=>{child.kill();reject(new Error('persistent helper timed out'));},10000);
+      t.after(()=>{clearTimeout(timer);child.kill();});
+      child.stderr.on('data',data=>stderr+=data);
+      createInterface({input:child.stdout,crlfDelay:Infinity}).on('line',line=>{
+        try {
+          const event=JSON.parse(line);output.push(event);
+          if(event.type==='request') child.stdin.write(JSON.stringify({audit_ack:true,
+            command_id:stale&&event.command_id===commands[1].command_id?commands[0].command_id:event.command_id})+'\n');
+          if(event.type==='completed') {
+            if(event.command_id===commands[0].command_id) child.stdin.write(JSON.stringify(commands[1])+'\n');
+            else child.stdin.end('{"cancel":true}\n');
+          }
+        } catch(error){child.kill();reject(error);}
+      });
+      child.on('error',reject);child.on('close',code=>{
+        clearTimeout(timer);try{assert.equal(code,0,stderr);assert.equal(stderr,'');accept(output);}catch(error){reject(error);}
+      });
+      child.stdin.write(JSON.stringify(commands[0])+'\n');
+    });
+    const sent=(await readFile(callsFile,'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
+    assert.equal(sent.length,stale?1:2);
+    assert.equal(received.filter(e=>e.type==='completed').length,stale?1:2);
+    const audits=received.filter(e=>e.type==='request');
+    assert.equal(audits.length,2);assert.equal(audits[0].transportEvidence.socket_id,audits[1].transportEvidence.socket_id);
+    assert.ok(received.every(e=>commands.some(c=>c.command_id===e.command_id)));
+    assert.doesNotMatch(JSON.stringify(received),/access-old|refresh-old|private@example/);
+    if(stale) assert.equal(received.at(-1).error.code,'cancelled');
+    else {assert.deepEqual(sent[1].input,requests[1].input);assert.equal(received.at(-1).usage.cached_tokens,2048);}
+  }
+});
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'haven-gpt-test-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

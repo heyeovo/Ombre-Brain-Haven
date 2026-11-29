@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { apiError, ChatGPTError, isObject } from "./errors.js";
 import type { GptCacheEvidence, GptQuotaSnapshot, GptQuotaWindow, StreamResponseOptions } from "./types.js";
 
-function cacheEvidence(response: unknown): GptCacheEvidence {
+export function cacheEvidence(response: unknown): GptCacheEvidence {
   const value = isObject(response) ? response : {};
   const integer = (n: unknown): number | null => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
   const model = value.model;
@@ -75,7 +75,7 @@ function quotaHeaders(headers: Headers): GptQuotaSnapshot[] {
   return snapshots;
 }
 
-function quotaEvent(event: Record<string, unknown>): GptQuotaSnapshot | null {
+export function quotaEvent(event: Record<string, unknown>): GptQuotaSnapshot | null {
   const id = quotaId(event.metered_limit_name ?? event.limit_name ?? "codex");
   if (!id || !isObject(event.rate_limits)) return null;
   const read = (value: unknown) => isObject(value)

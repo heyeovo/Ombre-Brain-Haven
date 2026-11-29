@@ -21,7 +21,10 @@ def validate_snapshot(value):
         if type(obj.get("bytes")) is not int or not 0 <= obj["bytes"] <= 4 * 1024 * 1024:
             raise ValueError("invalid audit size")
 
-    keys(value, ("version", "algorithm", "model", "body_hash", "instructions", "parts", "messages", "context"))
+    if not isinstance(value, dict):
+        raise ValueError("invalid audit fields")
+    fields = ("version", "algorithm", "model", "body_hash", "instructions", "parts", "messages", "context")
+    keys(value, fields + (("request_settings",) if "request_settings" in value else ()))
     if type(value['version']) is not int or value["version"] != 1 or value["algorithm"] != "sha256-json-sorted-v1":
         raise ValueError("invalid audit version")
     if not isinstance(value["model"], str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", value["model"]):
@@ -33,6 +36,11 @@ def validate_snapshot(value):
     for part in value["parts"].values():
         keys(part, ("hash", "bytes"))
         digest(part)
+    if "request_settings" in value:
+        keys(value["request_settings"], ("tools", "reasoning", "cache", "other"))
+        for setting in value["request_settings"].values():
+            keys(setting, ("hash", "bytes"))
+            digest(setting)
     messages = value["messages"]
     if not isinstance(messages, list) or not 1 <= len(messages) <= 2000:
         raise ValueError("invalid audit messages")

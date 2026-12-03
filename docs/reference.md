@@ -225,7 +225,7 @@ Brain 先验证既有 Gateway Bearer，再从 `OMBRE_GATEWAY_ADMIN_URL` 的 `/ap
 GET  /api/gpt-subscription/connection    # configured/status/sharing/connection_id/label/掩码 account/error；limits 固定 null
 POST /api/gpt-subscription/connection    # {action:"select",connection_id} 或 {action:"disconnect"}
 GET  /api/gpt-subscription/connections   # 当前 Haven profile 内的授权登记列表，不返回个人身份或令牌
-GET  /api/gpt-subscription/models        # {ok,models:[{slug,displayName}]}；按账号当前目录顺序，仅 visibility=list
+GET  /api/gpt-subscription/models        # {ok,models:[{slug,displayName}]}；按账号当前目录顺序，保留 visibility=list，以及 visibility=hide 的 gpt-5.6-sol/gpt-5.6-terra；不补造目录中缺失的模型
 POST /api/gpt-subscription/responses     # 文字、单张用户图片及命名空间函数续接；下述 SSE 契约
 POST /api/gpt-subscription/cancel        # {request_id} → {ok,cancel_requested,request_id}
 ```

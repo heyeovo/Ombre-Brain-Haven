@@ -1,6 +1,9 @@
 import { apiError, ChatGPTError, fetchRemote, isObject, jsonResponse } from "./errors.js";
 import type { ChatGPTModel } from "./types.js";
 
+// These legacy models remain callable while upstream hides them from its picker.
+const LEGACY_PICKER_MODELS = new Set(["gpt-5.6-sol", "gpt-5.6-terra"]);
+
 export async function listModels(accessToken: string, signal: AbortSignal): Promise<ChatGPTModel[]> {
   const response = await fetchRemote("https://api.openai.com/v1/models", {
     headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
@@ -13,7 +16,9 @@ export async function listModels(accessToken: string, signal: AbortSignal): Prom
   }
   const result: ChatGPTModel[] = [];
   for (const model of body.models) {
-    if (!isObject(model) || model.visibility !== "list") continue;
+    if (!isObject(model)) continue;
+    if (model.visibility !== "list" &&
+        !(model.visibility === "hide" && typeof model.slug === "string" && LEGACY_PICKER_MODELS.has(model.slug))) continue;
     if (typeof model.slug !== "string" || !model.slug.trim() || model.slug.length > 200 ||
         typeof model.display_name !== "string" || !model.display_name.trim() || model.display_name.length > 200) {
       throw new ChatGPTError("invalid_model_catalog", "ChatGPT returned an incomplete model listing. Try again.", true, response.status);

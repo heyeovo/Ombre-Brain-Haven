@@ -22,6 +22,11 @@ Haven modifications (2026-11-15, also marked in changed source files):
 
 The vendor tests are upstream regression tests, unchanged. Haven tests live in ../test.
 
+Haven modifications (2026-12-04):
+- Keep upstream `visibility: hide` entries for `gpt-5.6-sol` and
+  `gpt-5.6-terra` selectable. Other non-list entries remain filtered; missing
+  models are never synthesized. Coverage lives in ../test/model-capabilities.test.mjs.
+
 Haven modifications (2026-11-16):
 - Passively collect allowlisted quota headers and `codex.rate_limits` stream events
   into optional terminal metadata (`quotaEvidence`). No additional network call,

@@ -2,28 +2,33 @@
 
 Ombre Brain 记忆系统后端（Python FastMCP + Starlette，Brain `server.py` + Gateway `gateway.py` 双进程），和前端 ob-dashboard2 一起部署在 VPS，由 Coolify 管理。
 
-本文件是本仓库唯一的入口：Codex 自动读取，Claude Code 通过 `CLAUDE.md` 的 `@AGENTS.md` 读取。只放每次都要知道的东西，查表资料放 `docs/reference.md`。通用协作规范（先讨论后动手、不扩散范围、git）以 dashboard `AGENTS.md`「协作规范」为准；Codex 另有用户全局 `AGENTS.md` 时一并遵守。
+本仓库的项目入口是 `AGENTS.md`。Claude Code 通过 `CLAUDE.md` 的 `@AGENTS.md` 读取。Codex 从父目录或其他工作副本开始时，先核对实际目录、分支和本文件。技术细节按需查 `docs/reference.md`。
 
 ## 开工必读
 
 | 什么时候 | 读什么 |
 |---|---|
-| 每个工作窗口 | 本文件 + dashboard 仓库 `MAINTENANCE_CONTRACT.md` |
+| 每个工作窗口 | 本文件、配套 Dashboard 的 `MAINTENANCE_CONTRACT.md` 和 `AGENTS.md` 中的「协作规范」「Git 与部署」，按执行者对应的规则处理 |
 | 涉及 Dashboard、VPS、Coolify、发布、回滚 | dashboard 仓库 `AGENTS.md` |
 | 动召回 / 排查召回问题 | `docs/recall-pipeline.md`，再进代码 |
 | 动记忆系统整体方向 | `docs/memory-system-roadmap.md` |
 | 找模块、REST 路由、实现细节、调试命令 | `docs/reference.md`，先 Grep 再定点读 |
+
+## 协作规范
+
+- Codex 沿用用户全局准则。由主助手统筹跨仓库任务、验收并提出提交建议。小羊确认范围、目标分支及发布影响后才可提交并推送。合并或推送 `main` 上线须取得对应授权。CC 与后台任务保留各自权限。
+- 未经小羊明确授权，Codex 主助手和子 Agent 不得调用 OB 工具或从数据库、日志等途径访问私人记忆和待办。开发和测试优先使用合成数据与隔离环境。
 
 ## 文档职责
 
 - `AGENTS.md`：入口、必读清单、硬规矩。
 - `docs/reference.md`：当前已经成立的模块、路由和实现契约，不记录阶段进度或后续窗口任务。
 - 系统级总览、部署和客户端接入以 `README.md` 为准；环境变量以 `ENV_VARS.md` 为准。
-- `docs/handoff/README.md`：Haven 历史交接与方案状态索引，正文默认不读。
+- `docs/handoff/README.md` 记录复杂交接与历史档案的状态，正文按需查阅。
 - `docs/archive/`：已停用部署指南及旧内部规格 / 合并记录，仅供追溯，不作为现行契约。
 - 给外部模型的行为指引：`CLAUDE_PROMPT.md`、`docs/Tool Guide.md`。
 - 跨仓库改动完成后，按相邻 dashboard 仓库的 `MAINTENANCE_CONTRACT.md` 判断需要同步的文档。
-- 待办分流见 dashboard 仓库 `MAINTENANCE_CONTRACT.md` 铁律 4：想做的活 → OB Todo，代码债和技术卡 → dashboard `TECH_DEBT.md`，handoff 是历史档案（Haven 状态看 `docs/handoff/README.md`，dashboard 状态看该仓库同名索引）。
+- 待办和技术债按 Dashboard `MAINTENANCE_CONTRACT.md` 铁律 4、5 分流。Codex 在本地工作笔记中接续任务，CC 沿用 OB Todo。只有复杂未完事项需要专项交接。
 
 ## 持久化与迁移
 

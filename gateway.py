@@ -39,6 +39,8 @@ from gateway_state import (
     SessionStateConflictError,
 )
 from gpt_chat_requests import GPTChatRequests
+from gpt_work import GPTWorkService
+from gpt_work_store import WorkConflict
 from gpt_subscription import GPTSubscriptionService, GPTSubscriptionError, MAX_BODY_BYTES, ID_PATTERN, public_error, validate_request
 from memory_diffusion import (
     diffuse_memory,
@@ -529,6 +531,7 @@ class GatewayService:
         self.conversation_slice_store = ConversationSliceStore(self.state_store.db_path)
         self.gpt_chat_requests = GPTChatRequests(self.state_store.db_path)
         self.gpt_subscription = GPTSubscriptionService(config["buckets_dir"])
+        self.gpt_work = GPTWorkService(self.state_store, self.gpt_subscription)
         self._session_handoff_blocks: dict[str, str] = {}
         self.raw_event_store = raw_event_store or RawEventStore(config)
         self.reminder_store = ReminderStore(config)
@@ -844,6 +847,8 @@ class GatewayService:
         self._load_gateway_runtime_config()
 
     async def close(self) -> None:
+        if getattr(self, "gpt_work", None):
+            await self.gpt_work.close()
         if getattr(self, "gpt_subscription", None):
             await self.gpt_subscription.close()
         if self.http_client and not getattr(self.http_client, "is_closed", False):
@@ -2677,6 +2682,17 @@ class GatewayService:
         if auth_result is not None:
             return auth_result
         profile_id = self._conversation_profile_id
+        if request.url.path.endswith('/work'):
+            try:
+                raw = await request.body()
+                if len(raw) > 1024 * 1024:
+                    return JSONResponse({'ok': False, 'error': 'request_too_large'}, status_code=413)
+                result = await self.gpt_work.control(profile_id, json.loads(raw))
+                return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+            except WorkConflict as exc:
+                return JSONResponse({'ok': False, 'error': str(exc)}, status_code=409)
+            except (ValueError, TypeError, KeyError):
+                return JSONResponse({'ok': False, 'error': 'invalid_work_request'}, status_code=400)
         if request.url.path.endswith("/chat-requests"):
             try:
                 raw = await request.body()
@@ -2752,14 +2768,16 @@ class GatewayService:
                 if not isinstance(body, dict):
                     raise GPTSubscriptionError("invalid_request", "授权操作无效。", 400)
                 if body == {"action": "disconnect"}:
-                    result = await service.call(profile_id, "disconnect")
+                    result = await self.gpt_work.change_connection(profile_id, "disconnect")
                 elif (set(body) == {"action", "connection_id"} and body["action"] == "select"
                       and isinstance(body["connection_id"], str) and ID_PATTERN.fullmatch(body["connection_id"])):
-                    result = await service.call(profile_id, "select", connection_id=body["connection_id"])
+                    result = await self.gpt_work.change_connection(profile_id, "select", connection_id=body["connection_id"])
                 else:
                     raise GPTSubscriptionError("invalid_request", "此接口只接受选择或断开授权，不接受令牌。", 400)
                 return JSONResponse(result, status_code=self._gpt_result_status(result), headers=headers)
             raise GPTSubscriptionError("invalid_request", "不支持的 GPT 操作。", 400)
+        except WorkConflict as exc:
+            return JSONResponse({'ok': False, 'error': str(exc)}, status_code=409, headers=headers)
         except GPTSubscriptionError as exc:
             return JSONResponse({"ok": False, "error": public_error(exc.detail)}, status_code=exc.status, headers=headers)
 
@@ -3678,6 +3696,8 @@ class GatewayService:
                         status_code=400,
                     )
                 try:
+                    await self.gpt_work.revoke(profile_id, session_id)
+                    await self.gpt_work.purge_native(profile_id, session_id)
                     deleted_counts = self.state_store.permanently_delete_conversation_session(
                         profile_id=profile_id,
                         session_id=session_id,
@@ -3694,6 +3714,7 @@ class GatewayService:
                         "memory_buckets_deleted": 0,
                     }
                 )
+            await self.gpt_work.revoke(profile_id, session_id)
             metadata = self.state_store.soft_delete_conversation_session(
                 profile_id=profile_id,
                 session_id=session_id,
@@ -21883,6 +21904,7 @@ def create_gateway_app(
             Route("/api/gpt-subscription/responses", gpt_subscription, methods=["POST"]),
             Route("/api/gpt-subscription/cancel", gpt_subscription, methods=["POST"]),
             Route("/api/gpt-subscription/chat-requests", gpt_subscription, methods=["POST"]),
+            Route("/api/gpt-subscription/work", gpt_subscription, methods=["POST"]),
             Route("/api/conversation/attachment", conversation_attachment, methods=["GET", "POST", "DELETE"]),
             Route("/api/conversation/import/polaris", polaris_conversation_import, methods=["POST"]),
             Route("/api/conversation/sessions", conversation_sessions, methods=["GET"]),

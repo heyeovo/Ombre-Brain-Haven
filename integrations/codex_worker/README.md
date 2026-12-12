@@ -1,0 +1,49 @@
+# 独立 GPT 工作 worker
+
+本目录是新增服务的构建与私有控制接口，不替换 Gateway，不包含授权存储。固定 Codex `0.171.0-alpha.13.2`；构建保留完整官方平台资源，并检查主程序、code-mode host、bwrap、rg 均存在。当前 Dockerfile 面向 Linux x64。
+
+## 数据与隔离
+
+- Gateway 的 `gpt_work_store.py` 在既有 `gateway_state.db` 中保存 profile/session 所有权、窗口到 native Thread 的映射、唯一请求、租约、原生事件和审批回执。聊天正文仍严格写入原 `conversation_turns`。
+- `/state` 是可信监督进程独占的控制日志及 UID 分配表；`/native` 是原生历史专用卷；`/workspaces` 是独立工作目录卷。三个卷必须一起保留，不能只备份 Thread ID。
+- 每窗口使用不同的非 root UID、0700 原生目录和工作目录。工具不继承监督进程环境，无法读取 root 进程的控制令牌。监督进程本身以 root 运行，仅保留 SETUID、SETGID、CHOWN、KILL、DAC_OVERRIDE，分别用于分配隔离 UID、目录归属、停止全部同 UID 后代及读取/删除其他 UID 的 0700 原生目录；工具进程降权后没有这些 capabilities，且有 no-new-privileges。启动时拒绝 native/workspace 卷中缺少 UID 映射的目录，避免不配套恢复后复用 UID。
+- 这是不同于临时实验的正式配置：不能把同 UID 的控制服务和 `danger-full-access` 工具放在一起。原生 `danger-full-access` 仅在上述外部容器 + UID 边界内使用；`untrusted` 审批策略由服务端强制覆盖，浏览器无法选择策略或 cwd。
+- 不挂载 Haven 数据、真实授权、加密密钥、宿主 home、Docker socket。主项目如需读取，必须另行审核并只读挂载；每窗口默认可写的 `/workspaces/<scope>` 已持久化，不会直接修改部署主仓。
+
+原生命令仍使用 `shell_environment_policy.inherit=none`；仅显式设置固定 PATH、当前窗口 HOME 和 C.UTF-8，避免登录 shell 缺少基本命令路径，同时不把租约或监督令牌继承给命令。逐键 CLI 配置由固定版无推理 smoke 验证接受；环境策略说明见 [官方配置说明](https://learn.chatgpt.com/docs/config-file/config-advanced)。
+
+## 部署差异
+
+环境变量只在 [ENV_VARS.md](../../ENV_VARS.md) 维护。`compose.example.yaml` 是新增 worker 的审查样例，**不是当前线上 Compose**。
+
+1. 构建 `docker build -f integrations/codex_worker/Dockerfile -t haven-codex-work .`。
+2. 将 Gateway 与 worker 接到私有 control 网络；worker 的 9130、Gateway 的 9124 不映射公网端口。
+3. 配置匹配的控制令牌和私有代理地址。worker 不获得 SIWC token；每轮仅接收 Gateway 的随机可撤销租约。
+4. 配置三个持久卷、只读根、cap-drop、最小 supervisor capabilities、资源限制和健康检查。不要把工具用户改为 root。
+5. 首次只能做无推理检查；真实推理、正式部署与 main 合并分别需要用户授权。
+
+Gateway 的 `work-transport.mjs` 独占私有代理端口；当前要求每个部署只运行一个 Gateway 工作监督实例。多副本部署不能让各实例争用同一端口或同一 worker scope。
+
+## 协议与恢复
+
+`POST /control` 只接受服务端控制令牌；scope 由 Gateway 对可信 profile/session 派生。仅开放 bind、events、close、RPC 白名单和 RPC reply。原生 request id、turn id、item id 分别保留。执行前同步写入 dispatch journal，原生事件追加写入并 fsync；Gateway 使用持久 cursor 去重。
+
+浏览器离开只断开轮询，Dashboard 服务端 monitor 和 Gateway 继续处理原请求。MCP 调用在 Haven 先 CAS claim，再由现有 Dashboard 执行器复查开关与 allow/ask/deny；执行结果未知或服务进程消失后，不重新 claim 或重跑工具。原生审批只允许单次批准，超时或停止后不再接受旧回复。
+
+停止及撤销先取消并等待原派发协程，再确认 worker 清理；已完成和正在保存的旧请求拒绝停止，不得关闭同窗新任务。App Server 正常退出或崩溃均按窗口 UID 清理脱离进程组的后代，反复扫描直到没有存活进程才确认结束。只删除精确 scope 的原生历史及控制日志，保留其他窗口、UID 预留和工作目录。
+
+Gateway/worker 重启后只读 journal、resume/read 原生历史来核对结果，绝不自动 turn/start。无法确认副作用时维持 `unknown` 并锁住同窗新请求。保存失败进入 `saving`，仅重试同一 Haven 幂等保存。成功 `done` 必须晚于严格保存；中断/失败的部分正文和已知工具结果与正常完成可区分。
+
+推理只经 Gateway 的上游 WebSocket；HTTP fallback 返回 503 并停止当前租约。请求模型或上游声明的响应模型与租约不匹配时停止。首个真实请求允许冷缓存；已有真实完成证据后，输入至少 1024 token 却 cached=0 则停止。usage 缺失或非法时保留未知并停止，不显示伪造的 0%。没有上游自动重试，也不因恢复而重跑已派发的 turn。
+
+## 验收与回退
+
+离线测试：`python -m unittest discover -s tests -p test_gpt_work.py`；订阅目录 `npm test`；Dashboard 新协议测试及普通 GPT 回归。Windows asyncio 测试需要本机 socketpair，受限沙箱会阻塞；必须在允许本机回环的环境运行。
+
+必须另做 Linux 容器无推理验收：完整程序与资源、native thread/inject developer/resume 的顺序及持久化、不同 UID 间目录和 supervisor 环境不可读、停止命令全部后代、重启后三卷恢复、私有端口、只读根和权限。mock 通过不能代替此项。
+
+真实验收的临时代理可用 `acceptance/preload.mjs` 加载独立预算保护；它不在生产 worker 镜像的复制范围内，也不由普通 Gateway 启动。参数唯一维护在 ENV_VARS 的验收小节；账本独占创建、发送前持久记录保守输入 reservation、计入 prewarm，达到请求/输入/输出阈值或出现未知请求/用量时阻止后续推理。离线验证：`node --test integrations/codex_worker/acceptance/budget.test.mjs`。preloader 仍需与实际临时执行编排一起验收，单元测试通过不代表真实任务通过。
+
+`acceptance/run.py` 是显式授权后才启动的临时 stdio 控制器：使用新 SQLite 库、合成窗口和合成 MCP 回执；现有 SIWC 只经 Gateway 官方客户端及刷新锁访问。交互控制台传命令时使用 ASCII JSON 或标准 UTF-8 文件输入，避免 Windows 控制台编码损坏正文。同批预算接续必须保留累计计数、无未知请求且未耗尽上限，旧失败请求不重发。真实批次结果及未覆盖项只保存在 handoff 和独立证据目录，不据此宣称部署完成。
+
+之后才申请限定任务及真实推理预算，覆盖调查→改测试项目→运行测试、审批/拒绝、停止、手机离开接回、缓存与 token 刷新。回退时关闭新入口、停止独立 worker，保留三卷与 Haven 映射；普通 GPT chat、CC/selfhost 沿用原线路，不回滚正式数据库。

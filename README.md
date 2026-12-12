@@ -307,6 +307,8 @@ cc 协作者可分别维护基础 system 提示词和长期提示词模块：基
 
 ## 快速部署
 
+独立 GPT 工作模式是可选新增服务：固定 Codex App Server 执行前台文件/命令和已配置 MCP，Gateway 继续唯一管理 SIWC，Haven 保存工作控制状态与正式聊天，原生历史使用 worker 专用持久卷。它不启用后台工作或工作唤醒；普通 GPT 聊天及 CC/selfhost 继续原线路。新增服务、私有端口、隔离、三卷持久化、离线/真实验收及回退见 [worker 部署说明](integrations/codex_worker/README.md)，配置唯一见 [ENV_VARS](ENV_VARS.md#独立-gpt-工作-worker可选默认未启用)。这份构建资料不代表已部署或已完成真实验收。
+
 GPT 主动唤醒复用 Haven 的闹钟、对话沉默检查、Followup、调度与 Bark 通知，并支持长沉默和每日随机唤醒。真实调度默认关闭，启用前须完成 GPT 工具接入合并及聊天可靠性验收。开关配置见 [环境变量](ENV_VARS.md#cc-主动唤醒-runner)。
 
 Outlook 为可选集成，Brain 容器的配置及微软应用注册要求见 [ENV_VARS](ENV_VARS.md#outlook-日历与-microsoft-to-dobrain)，授权凭据随 state 卷持久化。

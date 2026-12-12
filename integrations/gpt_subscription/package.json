@@ -7,11 +7,14 @@
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test vendor/test/*.test.mjs test/*.test.mjs"
   },
-  "engines": { "node": ">=22.12" },
+  "engines": {
+    "node": ">=22.12"
+  },
   "dependencies": {
     "jose": "6.2.12",
     "openai": "7.21.0",
-    "proper-lockfile": "4.1.2"
+    "proper-lockfile": "4.1.2",
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@types/node": "24.13.5",

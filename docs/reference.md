@@ -35,6 +35,8 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | 文件 | 职责 |
 |------|------|
 | `outlook_store.py` | 个人 Outlook 设备码授权、串行刷新、Graph 日历/To Do、言之资源缓存和短码映射；独立 `state_dir/outlook.sqlite` |
+| `gpt_work.py` / `gpt_work_store.py` | 独立 Codex 工作请求、原生线程映射、profile/session 租约、事件/审批日志、幂等与保存/恢复；不重跑未知派发 |
+| `integrations/codex_worker/` | 固定 App Server 的独立容器、按窗口 UID 隔离、私有控制接口、原生历史与工作目录持久卷；部署边界见该目录 README |
 | `gpt_subscription.py` | Gateway 的 GPT 订阅文字、单张图片与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
 | `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |
 | `gpt_subscription_proxy.py` | Brain 的 GPT 对外入口：认证后通过既有内部地址转发至独立 Gateway，保留流式/取消语义；不持有授权或创建第二个 GPT 服务 |
@@ -217,6 +219,7 @@ GET  /gateway/api/gpt-subscription/models
 POST /gateway/api/gpt-subscription/responses
 POST /gateway/api/gpt-subscription/cancel
 POST /gateway/api/gpt-subscription/chat-requests
+POST /gateway/api/gpt-subscription/work
 ```
 
 Brain 先验证既有 Gateway Bearer，再从 `OMBRE_GATEWAY_ADMIN_URL` 的 `/api/config` 地址派生独立 Gateway 目标；缺少连接配置时明确返回 503，不回退到 Brain 内嵌实例，不要求 Brain 挂载 GPT 密钥。仅暴露上述路径/方法，不转发请求 Cookie、查询参数、身份覆盖头或任意上游响应头，不跟随重定向。JSON 状态/错误和 SSE 逐块透传，HTTP 断开关闭上游流，由原 Gateway 收尾取消；授权、刷新锁、活跃请求和可信 profile 仍仅由独立 Gateway 管理。没有新增环境变量、数据表或凭据位置。
@@ -228,6 +231,7 @@ GET  /api/gpt-subscription/connections   # 当前 Haven profile 内的授权登�
 GET  /api/gpt-subscription/models        # {ok,models:[{slug,displayName}]}；按账号当前目录顺序，保留 visibility=list，以及 visibility=hide 的 gpt-5.6-sol/gpt-5.6-terra；不补造目录中缺失的模型
 POST /api/gpt-subscription/responses     # 文字、单张用户图片及命名空间函数续接；下述 SSE 契约
 POST /api/gpt-subscription/cancel        # {request_id} → {ok,cancel_requested,request_id}
+POST /api/gpt-subscription/work          # 独立工作控制，见「独立 GPT 工作运行时」
 ```
 
 连接状态为 `disconnected | connecting | connected | reauth_required`；另有 `configured`、`login_method=local_ssh_import`、`usage_url`。未配置密钥时 connection GET 返回 `configured:false`，其余请求明确失败，不回退到其他付款线路。`connected` 表示已保存授权；真正使用前在锁内检查并按需刷新。状态中的 `error` 优先于状态标签：密钥/存储问题应修复原文件，不应通过重新登录覆盖。
@@ -541,6 +545,8 @@ frontmatter 的 `related` 是手工关联字段，`state/memory_edges.jsonl` 是
 
 ### cc 持久化（Haven 侧）
 
+GPT 工作窗口的请求互斥、原生线程映射、审批与保存恢复见[独立 GPT 工作运行时](#独立-gpt-工作运行时)。
+
 GPT 主动唤醒在 `gateway_state.db` 的 `agent_wake_schedules` 中用 `gpt_subscription` 线路按 profile 和窗口保存。复用原有闹钟、对话沉默检查、Followup、时间策略及通知事务。前台受理新用户发送时清除上一轮对话沉默和 Followup，成功保存可采样新的对话沉默。开关默认关闭，两档小时数默认 2 与 6。当天的两个随机时间与已使用状态按北京时间持久化。受理新用户发送时取消旧长沉默计时，只有与该请求匹配的 GPT 前台回复成功完成且保存后才建立新锚点。旧记录从下一轮成功回复起算。低频心跳按窗口持久保存配置、下次时间和北京时间每日已受理次数。到点遇附近随机唤醒或模型闹钟则跳过并继续抽下一次；跳过不占当日次数。随机机会在同日冲突时重试，过日丢弃。Haven 将 GPT 请求登记与机会消费放在同一事务，避免进程重启后重复发模型请求。保存唤醒轮次时检查登记仍有效，并在同一事务提交唤醒完成和通知 outbox。
 
 GPT 额度候选证据复用请求审计持久化，字段及未知值边界以本文件 `completed.quotaEvidence` 条目为准，不复用 Claude Pro 额度快照。
@@ -629,3 +635,13 @@ grep -oE "@mcp\.custom_route\(\"[^\"]*\"" server.py
 ### GPT 模型能力与力度
 
 订阅模型目录只透传有效的正整数 `context_window/max_output_tokens` 为 `contextWindow/maxOutputTokens`，以及上游声明的支持力度/默认力度；缺失不推断或补固定容量。会话 `gpt_subscription_overrides` 接受独立的 `model/effort`，继续使用现有按 profile/session 隔离的 JSON 持久层，不新增表结构。`reasoning` 请求仅允许有效的 `effort` 并原样纳入真实请求与审计 body hash。审计兼容旧 null 模型容量和新目录容量，应用预算允许未知 null。
+
+### 独立 GPT 工作运行时
+
+工作受理前拒绝无法编码为 UTF-8 的损坏文字，不建立无法发送/保存的请求。原生审批提供 `availableDecisions` 时只发送其允许的单次决策；只提供 cancel 的命令提示将用户拒绝映射为 cancel，不扩大为会话或永久权限。
+
+`POST /gateway/api/gpt-subscription/work`（Brain 转发到同一个 Gateway）接受 start/status/reply/stop/tool-claim/tool-result；profile 来自既有 Gateway 鉴权上下文，浏览器不能传 proxy、worker scope 或真实授权。普通 responses 路径继续拒绝 work。窗口仍为 `engine=gpt_subscription, mode=work`，内部事件/聊天 raw 明确标记 `runtime=codex_app_server`。不接后台工作和工作唤醒。
+
+Haven 新增 `gpt_work_threads/requests/events/replies` 四表，迁移可重入；请求 ID 同 profile 永久幂等，fingerprint 冲突拒绝，同窗与普通 GPT 准入互斥。native thread/rollout 保存在 worker 专用卷，Haven 只保存映射和控制事实；唯一用户可见聊天仍严格写入 conversation_turns。已登记原生工作窗口不能原位切引擎或模式。
+
+恢复从持久 journal cursor 和原生 thread/resume/read 核对，不重新 turn/start；副作用未知保持 unknown，保存重试只写 Haven。审批 RPC ID、turn ID、item ID 分别保存，单次批准、CAS、过期和撤销生效；账号切换/断开和删除前必须撤销租约并确认停止。停止先取消准备/派发协程，已完成及正在保存的旧请求不得关闭同窗新任务；准备尚未建立 native Thread 时的确认停止仍保存 cancelled。独立推理证据记录真实 WS 请求 hash/usage，不冒充普通聊天 snapshot/body_hash 审计。隔离、配置、验收与回退见 [worker README](../integrations/codex_worker/README.md)。

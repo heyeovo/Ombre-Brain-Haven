@@ -5328,6 +5328,10 @@ class GatewayStateStore:
                 ):
                     raise SessionStateConflictError(int(expected_state_version), current_version)
                 current_preference = str(row["local_engine_preference"] or "cc")
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name='gpt_work_threads'").fetchone():
+                    native_work = conn.execute('SELECT 1 FROM gpt_work_threads WHERE profile_id=? AND session_id=?', (safe_profile_id, safe_session_id)).fetchone()
+                    if native_work and ((preference is not None and preference != 'gpt_subscription') or (mode is not None and mode != 'work')):
+                        raise ValueError('native work windows require a new window to change runtime or mode')
                 current_overrides = self._json_object(row["selfhost_overrides_json"])
                 current_cc_overrides = self._json_object(row["cc_overrides_json"])
                 current_prompt_module_overrides = self._json_object(row["prompt_module_overrides_json"])
@@ -5510,6 +5514,8 @@ class GatewayStateStore:
                 counts[table] = max(0, int(cursor.rowcount or 0))
             from gpt_context_audit import clear_session_audit
             clear_session_audit(conn, safe_profile_id, safe_session_id)
+            from gpt_work_store import delete_work_records
+            counts.update(delete_work_records(conn, safe_profile_id, safe_session_id))
             counts.update(
                 delete_conversation_slice_session_records(
                     conn,

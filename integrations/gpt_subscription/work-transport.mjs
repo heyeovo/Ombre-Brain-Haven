@@ -1,0 +1,131 @@
+// Runs ONLY in Gateway, alongside its existing encrypted SIWC connection store.
+import http from 'node:http';
+import { createInterface } from 'node:readline';
+import { createHash } from 'node:crypto';
+import { WebSocket, WebSocketServer } from 'ws';
+import { openConnection } from './connection.mjs';
+
+export class CacheGate {
+  constructor(prior = 0) { this.completed = prior; this.pending = null; this.stopped = null; }
+  admit(body) {
+    if (this.stopped || this.pending || body.type !== 'response.create') throw new Error(this.stopped || 'inference_overlap');
+    this.pending = { prewarm: body.generate === false, hash: createHash('sha256').update(JSON.stringify(body)).digest('hex') };
+    return this.pending;
+  }
+  observe(event) {
+    if (['error', 'response.failed', 'response.incomplete'].includes(event.type)) throw new Error('upstream_failed');
+    if (event.type !== 'response.completed') return null;
+    if (!this.pending || event.response?.status !== 'completed') throw new Error('unexpected_completion');
+    const u = event.response.usage;
+    const input = u?.input_tokens, cached = u?.input_tokens_details?.cached_tokens, output = u?.output_tokens;
+    if (![input, cached, output].every(n => Number.isSafeInteger(n) && n >= 0) || cached > input) throw new Error('usage_unknown');
+    const evidence = { ...this.pending, input_tokens: input, output_tokens: output, cached_tokens: cached,
+      response_id: event.response.id, model: event.response.model, transport: 'websocket' };
+    if (!this.pending.prewarm) {
+      if (this.completed > 0 && input >= 1024 && cached === 0) { this.failedEvidence = { ...evidence, cache_stop: true }; throw new Error('cache_miss_stop'); }
+      this.completed++;
+    }
+    this.pending = null;
+    return evidence;
+  }
+}
+
+export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9124,
+  connect = openConnection, upstream = 'wss://api.openai.com/v1/responses' }) {
+  const leases = new Map();
+  const server = http.createServer((req, res) => {
+    const lease = leases.get((req.headers.authorization || '').replace(/^Bearer /, ''));
+    if (lease) fail(lease, 'http_fallback_blocked');
+    res.writeHead(503, { 'content-type': 'application/json' }); res.end('{"error":{"code":"http_fallback_blocked"}}');
+  });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
+  function fail(lease, code) {
+    if (lease.gate.stopped) return;
+    lease.gate.stopped = code; emit({ event: 'transport_error', lease: lease.id, code });
+    for (const socket of lease.sockets) socket.terminate();
+  }
+  server.on('upgrade', (req, socket, head) => {
+    const lease = leases.get((req.headers.authorization || '').replace(/^Bearer /, ''));
+    if (!lease || lease.gate.stopped || req.url !== '/v1/responses' || lease.sockets.size) { socket.destroy(); return; }
+    wss.handleUpgrade(req, socket, head, down => {
+      lease.sockets.add(down);
+      let queued = [], bytes = 0;
+      down.on('message', data => { bytes += data.length; if (bytes > 8 * 1024 * 1024) fail(lease, 'proxy_buffer_limit'); else queued.push(data.toString()); });
+      // Authentication and refresh go through the SAME official client and refresh lock.
+      // This callback substitutes only the transport, never exports the real token.
+      void (async () => {
+        const scope = createHash('sha256').update(lease.profile).digest('hex');
+        const { client } = await connect(root, scope, keyFile);
+        if (down.readyState !== WebSocket.OPEN || lease.gate.stopped) return;
+        await client.streamResponse({ model: lease.model, input: [], expectedProfileId: lease.connection,
+          responseTransport: async (token, _options, signal) => {
+            const safeHeaders = Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
+              ['openai-beta', 'originator', 'version', 'session_id', 'x-codex-beta-features'].includes(key)));
+            await new Promise((resolve, reject) => {
+              const up = new WebSocket(upstream, { headers: { ...safeHeaders, Authorization: `Bearer ${token}` }, handshakeTimeout: 15000 });
+              lease.sockets.add(up);
+              const send = data => {
+                try {
+                  const body = JSON.parse(data);
+                  if (body.model !== lease.model) throw new Error('model_mismatch');
+                  const evidence = lease.gate.admit(body); emit({ event: 'inference_sent', lease: lease.id, ...evidence }); up.send(data);
+                }
+                catch (error) { fail(lease, error.message); }
+              };
+              up.on('open', () => {
+                down.removeAllListeners('message'); down.on('message', data => send(data.toString()));
+                for (const data of queued) send(data); queued = [];
+              });
+              up.on('message', data => {
+                try {
+                  const event = JSON.parse(data.toString());
+                  if (event.response?.model && event.response.model !== lease.model) throw new Error('model_mismatch');
+                  const evidence = lease.gate.observe(event);
+                  if (evidence) emit({ event: 'inference_completed', lease: lease.id, ...evidence });
+                  if (!lease.gate.stopped && down.readyState === WebSocket.OPEN) down.send(data.toString());
+                } catch (error) {
+                  if (lease.gate.failedEvidence) {
+                    emit({ event: 'inference_completed', lease: lease.id, ...lease.gate.failedEvidence });
+                    lease.gate.failedEvidence = null;
+                  }
+                  fail(lease, error.message);
+                }
+              });
+              up.on('error', () => { fail(lease, 'upstream_socket_error'); reject(new Error('upstream_socket_error')); });
+              up.on('close', () => { lease.sockets.delete(up); down.close(); if (lease.gate.pending) fail(lease, 'inference_interrupted'); resolve(); });
+              signal.addEventListener('abort', () => up.terminate(), { once: true });
+              down.on('close', () => up.close());
+            });
+          },
+        });
+      })().catch(() => fail(lease, 'connection_unavailable'));
+      down.on('close', () => { lease.sockets.delete(down); });
+      down.on('error', () => fail(lease, 'worker_socket_error'));
+    });
+  });
+  server.listen(port, host);
+  return {
+    address() { return server.address(); },
+    bind(value) {
+      if (!/^[a-f0-9]{64}$/.test(value.lease) || leases.has(value.lease)) throw new Error('invalid_lease');
+      leases.set(value.lease, { ...value, id: value.lease, sockets: new Set(), gate: new CacheGate(value.prior || 0) });
+    },
+    revoke(id) {
+      const lease = leases.get(id);
+      if (lease) { lease.gate.stopped = 'lease_revoked'; for (const socket of lease.sockets) socket.terminate(); leases.delete(id); }
+    },
+    close() { for (const id of leases.keys()) this.revoke(id); wss.close(); server.close(); },
+  };
+}
+
+if (process.argv[1]?.endsWith('/work-transport.mjs') || process.argv[1]?.endsWith('\\work-transport.mjs')) {
+  const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
+  const transport = startTransport({ emit, root: process.env.HAVEN_GPT_ROOT, keyFile: process.env.OMBRE_GPT_KEY_FILE,
+    port: Number(process.env.GPT_WORK_PROXY_PORT || 9124) });
+  createInterface({ input: process.stdin }).on('line', line => {
+    try { const b = JSON.parse(line); if (b.op === 'bind') transport.bind(b); else if (b.op === 'revoke') transport.revoke(b.lease);
+      else throw new Error(); emit({ command: b.id, ok: true }); }
+    catch { emit({ ok: false, code: 'transport_control_failed' }); }
+  }).on('close', () => transport.close());
+  process.on('SIGTERM', () => { transport.close(); process.exit(0); });
+}

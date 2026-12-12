@@ -207,3 +207,28 @@ Webhook 推送格式（JSON）：
 | `OUTLOOK_CLIENT_ID` | 未配置 | 个人微软账户 Entra 应用的客户端 ID；只在 Brain 注入。未配置时相关工具和授权接口返回中文提示 |
 
 应用账户类型选择「仅个人 Microsoft 账户」，开启「允许公共客户端流」，委托权限为 `Calendars.ReadWrite`、`Tasks.ReadWrite`、`User.Read`、`offline_access`。通过 consumers authority 的设备码授权，无 client secret、无 redirect URI。配置后以房间 Bearer 调用授权接口，按返回的登录地址和设备码完成授权；接口定义见 [reference](docs/reference.md#outlook-日历与提醒事项)。Coolify 保存的 Compose 需由发布维护者显式向 Brain 转发该变量，不能仅在 Service 环境变量列表填写而不注入容器。授权凭据保存在持久 state 卷，不存环境变量。
+
+## 独立 GPT 工作 worker（可选，默认未启用）
+
+| 变量 | 位置 / 默认 | 用途 |
+|---|---|---|
+| `GPT_WORK_WORKER_URL` | Gateway；空 | worker 私有 HTTP 地址，例如 `http://codex-work:9130`；不配置时拒绝新工作 |
+| `GPT_WORK_CONTROL_TOKEN` | Gateway 与 worker；必填随机至少 32 字符 | 私有控制接口 Bearer；worker 中对应 `CODEX_WORK_CONTROL_TOKEN`，不得挂给工具 UID |
+| `GPT_WORK_PROXY_URL` | Gateway；空 | 从 worker 可达的 Gateway 私有模型代理，如 `http://gateway:9124/v1`；只允许此部署指定地址 |
+| `GPT_WORK_PROXY_PORT` | Gateway；9124 | WS-only 代理监听端口，不发布公网；一个工作监督实例独占 |
+| `CODEX_WORK_CONTROL_TOKEN` | worker；无默认 | 与 Gateway 控制令牌匹配；仅可信 supervisor 环境可读 |
+| `CODEX_WORK_PORT` | worker；9130 | 私有控制与 health 监听端口 |
+| `CODEX_WORK_STATE` | worker；`/state` | root 独占监督日志/UID 映射目录；另固定 `/native` 原生历史卷和 `/workspaces` 工作卷 |
+
+真实 SIWC 仍只使用既有 Gateway 授权及刷新锁。worker 仅得到每请求代理租约，不配置第二套 access/refresh token。部署边界和最小 capabilities 见 [worker README](integrations/codex_worker/README.md)。
+
+### 临时真实验收监督进程专用（不配置到生产服务）
+
+| 变量 | 默认 | 用途 |
+|---|---|---|
+| `WORK_ACCEPTANCE_AUTHORIZATION` | 无，缺失拒绝启动 | 本批明确授权的非秘密标识；仅验收预算 preloader 使用，不代表可自行申请新额度 |
+| `WORK_ACCEPTANCE_LEDGER` | 无 | 独立预算账本绝对路径；新批次独占创建，不能指向或重置旧实验账本 |
+| `WORK_ACCEPTANCE_TOKENIZER` | 无 | 临时安装的 js-tiktoken 模块绝对路径；发送前取 o200k_base/cl100k_base 较大估算并留额外余量 |
+| `WORK_ACCEPTANCE_RESUME` | 未设置 | 仅显式设 `1` 才允许接续同一授权下已正常关闭、无未确认请求且未达上限的本批账本；保留累计计数与证据。缓存停止、未知请求、预算耗尽一律不能接续，不扩大或重置预算 |
+
+验收 preloader 通过 Node 的 `--import` 只加载到临时模型代理，生产启动不使用它。批准批次的具体上限、任务和是否已消耗以当前 handoff 为准；测试脚本不会自动延长授权。

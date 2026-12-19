@@ -24,8 +24,8 @@ class Worker:
 
 class GPTWebSocketWorkers:
     MAX_WORKERS = 8
-    IDLE_SECONDS = 600
-    LIFETIME_SECONDS = 3300
+    LIFETIME_SECONDS = 55 * 60
+    IDLE_SECONDS = LIFETIME_SECONDS
 
     def __init__(self, service):
         self.service = service
@@ -102,7 +102,9 @@ class GPTWebSocketWorkers:
         worker.busy = False
         worker.last_used = time.monotonic()
         # Timer owns idle workers only. Active stream tasks own all stdout readers.
-        worker.timer = asyncio.get_running_loop().call_later(self.IDLE_SECONDS, self._expire, worker)
+        remaining = self.LIFETIME_SECONDS - (worker.last_used - worker.born)
+        delay = max(0, min(self.IDLE_SECONDS, remaining))
+        worker.timer = asyncio.get_running_loop().call_later(delay, self._expire, worker)
 
     def _expire(self, worker):
         if self.workers.get(worker.key) is worker and not worker.busy:

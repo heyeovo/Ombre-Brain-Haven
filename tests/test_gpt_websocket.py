@@ -99,6 +99,35 @@ class GPTWebSocketTests(unittest.IsolatedAsyncioTestCase):
         self.service._stop.assert_awaited_once_with(first.process)
         await pool.release(replacement, True)
 
+    async def test_idle_reuse_until_lifetime_without_background_sends(self):
+        pool = self.service._ws
+        with patch('gpt_ws_workers.time') as clock:
+            clock.monotonic.return_value = 0
+            first = await pool.acquire(('a', 's', 'p'), {'op': 'stream'})
+            await pool.release(first, True)
+            timer = first.timer
+            self.assertAlmostEqual(timer.when() - asyncio.get_running_loop().time(), 55 * 60, delta=1)
+            clock.monotonic.return_value = 1200
+            self.assertIs(await pool.acquire(first.key, {'op': 'stream'}), first)
+            self.assertTrue(timer.cancelled())
+            await pool.release(first, True)
+            self.assertAlmostEqual(first.timer.when() - asyncio.get_running_loop().time(), 35 * 60, delta=1)
+            clock.monotonic.return_value = 55 * 60 - 1
+            self.assertIs(await pool.acquire(first.key, {'op': 'stream'}), first)
+            await pool.release(first, True)
+            clock.monotonic.return_value = 55 * 60
+            replacement = await pool.acquire(first.key, {'op': 'stream'})
+            self.assertIsNot(replacement, first)
+            self.assertEqual(len(self.sent), 4)
+            await pool.release(replacement, True)
+
+    async def test_idle_timer_cannot_extend_worker_lifetime(self):
+        pool = self.service._ws
+        worker = await pool.acquire(('a', 's', 'p'), {'op': 'stream'})
+        worker.born -= 54 * 60
+        await pool.release(worker, True)
+        self.assertAlmostEqual(worker.timer.when() - asyncio.get_running_loop().time(), 60, delta=1)
+
     async def test_idle_timer_reclaims_without_a_new_request(self):
         pool = self.service._ws
         worker = await pool.acquire(('a', 's', 'p'), {'op': 'stream'})

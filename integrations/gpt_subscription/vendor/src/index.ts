@@ -336,6 +336,8 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
         }
         return (options.responseTransport ?? streamResponse)(accessToken, {
           ...options,
+          // Haven: bind the private adapter to the profile used by this exact access grant.
+          ...(options.responseTransport ? { expectedProfileId: session.profileId } : {}),
           ...((options.tools || options.responseTransport) && options.onRequest ? {
             onRequest: (value) => options.onRequest!({ ...value, connection_id: session.profileId }),
           } : {}),

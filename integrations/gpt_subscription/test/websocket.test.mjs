@@ -28,7 +28,7 @@ function fixture(respond=(socket)=>finish(socket)) {
   const deltas=[], requests=[], receipts=[], completed=[];
   const options=(input=[{role:'user',content:'original'}])=>{
     const body={model:'gpt-test',input,instructions:'fixed',store:false,stream:true};
-    return {...body,expectedRequestHash:hash(body),onRequest:async value=>requests.push(value),
+    return {...body,windowScope:'a'.repeat(64),expectedProfileId:'account-a',expectedRequestHash:hash(body),onRequest:async value=>requests.push(value),
       onReceipt:value=>receipts.push(value),onDelta:value=>deltas.push(value),onCompleted:value=>completed.push(value)};
   };
   return {transport,sockets,headers,options,deltas,requests,receipts,completed};
@@ -86,15 +86,40 @@ test('wrong response id invalidates connection',async()=>{
   const f=fixture(socket=>{socket.event({type:'response.created',response:{id:'resp_a'}});socket.event({type:'response.output_text.delta',response_id:'resp_b',delta:'wrong'});});
   await assert.rejects(f.transport.stream('token',f.options(),signal()),{code:'request_mismatch'});assert.deepEqual(f.deltas,[]);
 });
+test('stable session header survives a fresh worker, does not affect wire or receipts and isolates accounts',async()=>{
+  const a=fixture(), b=fixture();
+  await a.transport.stream('token',a.options(),signal());
+  await b.transport.stream('token',b.options(),signal());
+  const session=a.headers[0]['session-id'];
+  assert.match(session,/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.equal(session,b.headers[0]['session-id']);
+  assert.notEqual(a.requests[0].transportEvidence.socket_id,b.requests[0].transportEvidence.socket_id);
+  assert.equal(a.requests[0].transportEvidence.wire_hash,b.requests[0].transportEvidence.wire_hash);
+  assert(!JSON.stringify([a.sockets[0].sent,a.requests,a.completed]).includes(session));
+  assert(!JSON.stringify(a.sockets[0].sent).includes('account-a'));
+  await b.transport.stream('token',{...b.options(),expectedProfileId:'account-b'},signal());
+  await b.transport.stream('token',{...b.options(),windowScope:'b'.repeat(64)},signal());
+  assert.equal(new Set(b.headers.map(h=>h['session-id'])).size,3);
+  a.transport.close(); b.transport.close();
+});
+test('missing account or window scope fails before opening a socket',async()=>{
+  const f=fixture();
+  for(const patch of [{expectedProfileId:undefined},{windowScope:undefined},{windowScope:'invalid'}]){
+    await assert.rejects(f.transport.stream('token',{...f.options(),...patch},signal()),{code:'invalid_profile'});
+  }
+  assert.equal(f.sockets.length,0);
+});
 test('normal token rotation rebuilds the socket before the next request',async()=>{
   const f=fixture();await f.transport.stream('old',f.options(),signal());await f.transport.stream('new',f.options(),signal());
   assert.equal(f.sockets.length,2);assert.equal(f.sockets[0].readyState,3);assert.equal(f.headers[1].Authorization,'Bearer new');
+  assert.equal(f.headers[0]['session-id'],f.headers[1]['session-id']);
   assert.notEqual(f.requests[0].transportEvidence.socket_id,f.requests[1].transportEvidence.socket_id);f.transport.close();
 });
 test('connection maximum age rebuilds only for the next request',async()=>{
   const f=fixture();let now=0;f.transport.now=()=>now;
-  await f.transport.stream('token',f.options(),signal());now=56*60_000;
-  await f.transport.stream('token',f.options(),signal());assert.equal(f.sockets.length,2);f.transport.close();
+  await f.transport.stream('token',f.options(),signal());now=55*60_000;
+  await f.transport.stream('token',f.options(),signal());assert.equal(f.sockets.length,2);
+  assert.equal(f.headers[0]['session-id'],f.headers[1]['session-id']);f.transport.close();
 });
 test('abort after partial output preserves delta and never completes or retries',async()=>{
   const controller=new AbortController();

@@ -32,6 +32,16 @@ def quota_snapshot(limit_id='codex', source='response_headers'):
 
 
 class GPTContextAudit(unittest.TestCase):
+    def test_large_multimodal_user_digest(self):
+        value = snapshot()
+        message = value["messages"][0]
+        message["bytes"] = 12 * 1024 * 1024
+        validate_snapshot(value)
+        for role, size in [("assistant", 5), ("user", 17)]:
+            message.update(role=role, bytes=size * 1024 * 1024)
+            with self.assertRaises(ValueError):
+                validate_snapshot(value)
+
     def test_capacity_evidence_accepts_verified_numbers_and_preserves_unknown(self):
         for capacity in (None, 400000):
             value = snapshot()

@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import AsyncIterator
 
 HELPER = Path(__file__).resolve().parent / "integrations" / "gpt_subscription" / "helper.mjs"
-MAX_BODY_BYTES = 4 * 1024 * 1024
+MAX_TEXT_BYTES = 4 * 1024 * 1024
+MAX_BODY_BYTES = 16 * 1024 * 1024
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
 TERMINAL = {"completed", "error"}
 REAUTH_CODES = {
@@ -73,34 +74,37 @@ def validate_request(body: object) -> dict:
         raise GPTSubscriptionError("invalid_request", "工具选项需要工具定义。", 400)
     if "tool_choice" in body and (not step or body["tool_choice"] != "none"):
         raise GPTSubscriptionError("invalid_request", "GPT 工具选择无效。", 400)
-    has_image = False
+    image_bytes = 0
     for message in messages:
         if step and valid_tool_input(message):
             continue
         if (not isinstance(message, dict) or set(message) != {"role", "content"}
                 or message["role"] not in ("user", "assistant", "developer")):
-            raise GPTSubscriptionError("unsupported_capability", "只接受文字和一张用户图片。", 400)
+            raise GPTSubscriptionError("unsupported_capability", "每条用户消息可附 1 至 4 张图片。", 400)
         content = message["content"]
         if isinstance(content, str):
             continue
-        if (has_image or message["role"] != "user" or not isinstance(content, list) or len(content) != 2
+        if (message["role"] != "user" or not isinstance(content, list) or not 2 <= len(content) <= 5
                 or not isinstance(content[0], dict) or set(content[0]) != {"type", "text"}
-                or content[0]["type"] != "input_text" or not isinstance(content[0]["text"], str)
-                or not isinstance(content[1], dict) or set(content[1]) != {"type", "image_url", "detail"}
-                or content[1]["type"] != "input_image" or content[1]["detail"] != "auto"):
-            raise GPTSubscriptionError("unsupported_capability", "只接受文字和一张用户图片。", 400)
-        image_url = content[1]["image_url"]
-        if not isinstance(image_url, str):
-            raise GPTSubscriptionError("invalid_request", "图片格式无效。", 400)
-        prefix, _, encoded = image_url.partition(",")
-        if (prefix not in ("data:image/jpeg;base64", "data:image/png;base64", "data:image/webp;base64")
-                or not encoded or len(encoded) % 4 or len(encoded) // 4 * 3 - (len(encoded) - len(encoded.rstrip("="))) > 2 * 1024 * 1024
-                or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", encoded)):
-            raise GPTSubscriptionError("invalid_request", "图片格式无效或超过 2 MB。", 400)
-        has_image = True
+                or content[0]["type"] != "input_text" or not isinstance(content[0]["text"], str)):
+            raise GPTSubscriptionError("unsupported_capability", "每条用户消息可附 1 至 4 张图片。", 400)
+        for picture in content[1:]:
+            if (not isinstance(picture, dict) or set(picture) != {"type", "image_url", "detail"}
+                    or picture["type"] != "input_image" or picture["detail"] != "auto"):
+                raise GPTSubscriptionError("unsupported_capability", "图片内容无效。", 400)
+            image_url = picture["image_url"]
+            if not isinstance(image_url, str):
+                raise GPTSubscriptionError("invalid_request", "图片格式无效。", 400)
+            prefix, _, encoded = image_url.partition(",")
+            if (prefix not in ("data:image/jpeg;base64", "data:image/png;base64", "data:image/webp;base64")
+                    or not encoded or len(encoded) % 4 or len(encoded) // 4 * 3 - (len(encoded) - len(encoded.rstrip("="))) > 2 * 1024 * 1024
+                    or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", encoded)):
+                raise GPTSubscriptionError("invalid_request", "图片格式无效或超过 2 MB。", 400)
+            image_bytes += len(image_url)
     if "instructions" in body and not isinstance(body["instructions"], str):
         raise GPTSubscriptionError("invalid_request", "instructions 必须为文字。", 400)
-    if len(json.dumps(body, ensure_ascii=False).encode()) > MAX_BODY_BYTES - 1024:
+    size = len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode())
+    if size > MAX_BODY_BYTES - 1024 or size - image_bytes > MAX_TEXT_BYTES - 1024:
         raise GPTSubscriptionError("invalid_request", "请求过大，请缩短上下文。", 413)
     return {k: v for k, v in body.items() if k not in {"request_id", "step"}}
 
@@ -200,7 +204,7 @@ class GPTSubscriptionService:
             raise GPTSubscriptionError("runtime_unavailable", "GPT 授权运行环境无法启动。") from None
         self._processes.add(process)
         try:
-            process.stdin.write((json.dumps(command, ensure_ascii=False) + "\n").encode())
+            process.stdin.write((json.dumps(command, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
             await process.stdin.drain()
         except (OSError, ConnectionError):
             await self._stop(process)

@@ -15,10 +15,10 @@ def validate_snapshot(value):
         if not isinstance(obj, dict) or set(obj) != set(expected):
             raise ValueError("invalid audit fields")
 
-    def digest(obj):
+    def digest(obj, limit=4 * 1024 * 1024):
         if not isinstance(obj, dict) or not isinstance(obj.get("hash"), str) or not re.fullmatch(r"[a-f0-9]{64}", obj["hash"]):
             raise ValueError("invalid audit hash")
-        if type(obj.get("bytes")) is not int or not 0 <= obj["bytes"] <= 4 * 1024 * 1024:
+        if type(obj.get("bytes")) is not int or not 0 <= obj["bytes"] <= limit:
             raise ValueError("invalid audit size")
 
     if not isinstance(value, dict):
@@ -46,7 +46,7 @@ def validate_snapshot(value):
         raise ValueError("invalid audit messages")
     for item in messages:
         keys(item, ("hash", "bytes", "role", "source_round_id", "prefix_hash"))
-        digest(item)
+        digest(item, (16 if item["role"] == "user" else 4) * 1024 * 1024)
         digest({"hash": item["prefix_hash"], "bytes": 0})
         if item["role"] not in ("user", "assistant", "developer") or (item["source_round_id"] is not None and
                 (type(item["source_round_id"]) is not int or item["source_round_id"] < 0)):

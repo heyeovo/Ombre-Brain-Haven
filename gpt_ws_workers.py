@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -79,7 +80,11 @@ class GPTWebSocketWorkers:
         if worker.timer:
             worker.timer.cancel()
         self.workers[key] = worker
-        command = {**command, "persistent": True, "transport": "websocket_full", "command_id": worker.command_id}
+        # Only the admitted server-side profile/session/persona tuple defines this scope.
+        # Keep it out of request JSON, audit receipts and process arguments.
+        scope = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
+        command = {**command, "persistent": True, "transport": "websocket_full",
+                   "command_id": worker.command_id, "window_scope": scope}
         try:
             for item in stale:
                 await self.discard(item)
@@ -88,7 +93,7 @@ class GPTWebSocketWorkers:
             if worker.process is None:
                 worker.process = await self.service._spawn(key[0], command)
             else:
-                worker.process.stdin.write((json.dumps(command, ensure_ascii=False) + "\n").encode())
+                worker.process.stdin.write((json.dumps(command, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
                 await worker.process.stdin.drain()
             return worker
         except BaseException:

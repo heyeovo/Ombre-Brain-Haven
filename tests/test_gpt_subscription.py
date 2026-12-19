@@ -78,11 +78,22 @@ class GPTSubscriptionContractTest(unittest.IsolatedAsyncioTestCase):
                 validate_request(self.body(**changes))
         self.assertEqual(validate_request(self.body())["input"][0]["content"], "text")
 
-    async def test_contract_accepts_one_inline_user_image_only(self):
+    async def test_contract_accepts_four_images_per_user_and_multiple_rounds(self):
         picture = {"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U=", "detail": "auto"}
         message = {"role": "user", "content": [{"type": "input_text", "text": "看图"}, picture]}
         self.assertEqual(validate_request(self.body(input=[message]))["input"], [message])
-        for messages in ([message, message], [{**message, "role": "assistant"}],
+        text = message["content"][0]
+        picture = {**picture, "image_url": "data:image/webp;base64," + "AAAA" * 500000}
+        group = {**message, "content": [text] + [picture] * 4}
+        self.assertEqual(validate_request(self.body(input=[message, group]))["input"], [message, group])
+        tools = [{"type": "namespace", "name": "sample", "description": "", "tools": [
+            {"type": "function", "name": "example", "description": "", "parameters": {}, "strict": False}]}]
+        continued = [message, group, {"type": "function_call_output", "call_id": "call", "output": "output"}]
+        self.assertEqual(validate_request(self.body(input=continued, step=1, tools=tools,
+                         include=["reasoning.encrypted_content"]))["input"], continued)
+        for messages in ([group, group, group], [{**message, "content": [text] + [picture] * 5}],
+                         [message, {"role": "user", "content": "x" * 4194304}],
+                         [{**message, "role": "assistant"}],
                          [{**message, "content": [message["content"][0], {**picture, "image_url": "https://example.test/image"}]}]):
             with self.assertRaises(GPTSubscriptionError):
                 validate_request(self.body(input=messages))

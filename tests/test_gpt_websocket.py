@@ -144,6 +144,19 @@ class GPTWebSocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0]['error']['code'], 'cancelled')
         self.service._spawn.assert_not_awaited()
 
+    async def test_scope_is_server_owned_and_survives_worker_replacement(self):
+        pool = self.service._ws
+        scopes = []
+        for key in [('a', 's', 'p'), ('b', 's', 'p'), ('a', 'other', 'p'),
+                    ('a', 's', 'other'), ('a', 's', 'p')]:
+            worker = await pool.acquire(key, {'op': 'stream', 'window_scope': 'untrusted'})
+            scope = self.sent[-1]['window_scope']
+            self.assertRegex(scope, r'^[0-9a-f]{64}$')
+            scopes.append(scope)
+            await pool.release(worker, False)
+        self.assertEqual(len(set(scopes)), 4)
+        self.assertEqual(scopes[0], scopes[-1])
+
     async def test_frontend_and_wake_streams_share_audited_worker(self):
         pool = self.service._ws
         records = []
@@ -163,6 +176,10 @@ class GPTWebSocketTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('command_id', output[-1])
         self.assertEqual(len(self.processes), 1)
         self.assertEqual(sum(command.get('audit_ack') is True for command in self.sent), 2)
+        streams = [cmd for cmd in self.sent if cmd.get('persistent')]
+        self.assertEqual(len(streams), 2)
+        self.assertEqual(streams[0]['window_scope'], streams[1]['window_scope'])
+        self.assertTrue(all('window_scope' not in cmd['request'] for cmd in streams))
         self.assertEqual(len(records), 6)
         self.service._stop.assert_not_awaited()
 

@@ -2,6 +2,7 @@
 import hmac
 import os
 import json
+
 from urllib.parse import urlsplit, urlunsplit
 
 import anyio
@@ -9,6 +10,8 @@ import httpx
 from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
+
+from gpt_subscription import MAX_BODY_BYTES, MAX_TEXT_BYTES
 
 
 def failure(code, status, retryable=False):
@@ -38,11 +41,29 @@ async def forward_gpt_subscription(request):
         path[:-len("/api/config")] + f"/api/gpt-subscription/{operation}", "", ""))
     body = bytearray()
     if request.method == "POST":
-        limit = 4 * 1024 * 1024 if operation == "responses" else 512 * 1024 if operation == 'chat-requests' else 4096
+        limit = MAX_BODY_BYTES if operation == "responses" else 512 * 1024 if operation == 'chat-requests' else 4096
         async for chunk in request.stream():
             body.extend(chunk)
             if len(body) > limit:
                 return failure("request_too_large", 413)
+        if operation == 'responses' and len(body) > MAX_TEXT_BYTES:
+            # Only image data receives the larger allowance. Gateway checks formats and counts.
+            try:
+                payload = json.loads(body)
+                items = payload.get("input") if isinstance(payload, dict) else None
+                image_bytes = sum(
+                    len(part["image_url"])
+                    for item in (items if isinstance(items, list) else [])
+                    if isinstance(item, dict) and item.get("role") == "user" and isinstance(item.get("content"), list)
+                    for part in item["content"]
+                    if isinstance(part, dict) and part.get("type") == "input_image"
+                    and isinstance(part.get("image_url"), str) and part["image_url"].startswith("data:image/")
+                )
+                del items, payload
+            except (ValueError, RecursionError):
+                return failure('request_too_large', 413)
+            if len(body) - image_bytes > MAX_TEXT_BYTES:
+                return failure('request_too_large', 413)
         if operation == 'chat-requests' and len(body) > 4096:
             try:
                 value = json.loads(body)

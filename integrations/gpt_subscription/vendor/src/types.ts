@@ -77,7 +77,8 @@ export type ResponseInputMessage = {
 } | {
   role: "user";
   content: [{ type: "input_text"; text: string },
-    { type: "input_image"; image_url: string; detail: "auto" }];
+    { type: "input_image"; image_url: string; detail: "auto" },
+    ...{ type: "input_image"; image_url: string; detail: "auto" }[]];
 };
 
 // Haven modification 2026-11-16: passive quota evidence, not an entitlement decision.

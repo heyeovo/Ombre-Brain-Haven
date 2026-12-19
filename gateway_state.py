@@ -2504,6 +2504,16 @@ class GatewayStateStore:
             "request_id": str(row["request_id"] or ""),
         }
 
+    def _ordered_turn_attachments(self, row, attachments):
+        # Upload timestamps have second precision. Restore the actual GPT send order.
+        if row["source"] == "gpt_subscription" and len(attachments) > 1:
+            ids = self._json_object(row["raw_json"]).get("gpt_attachment_ids")
+            if (isinstance(ids, list) and len(ids) == len(attachments)
+                    and all(isinstance(item, str) for item in ids)
+                    and set(ids) == {item["id"] for item in attachments}):
+                return sorted(attachments, key=lambda item: ids.index(item["id"]))
+        return attachments
+
     def get_conversation_turn_by_request_id(
         self,
         *,
@@ -2539,10 +2549,10 @@ class GatewayStateStore:
             **self._conversation_turn_row_payload(row),
             "persona_id": str(row["persona_id"] or "ombre"),
             "raw_json": str(row["raw_json"] or ""),
-            "attachments": self.list_conversation_attachments(
+            "attachments": self._ordered_turn_attachments(row, self.list_conversation_attachments(
                 profile_id=safe_profile_id,
                 turn_ids=[int(row["id"])],
-            ),
+            )),
         }
 
     def get_agent_wake_schedule(
@@ -5650,7 +5660,7 @@ class GatewayStateStore:
                 "route": row["route"] or "",
                 "source": row["source"] or "gateway",
                 "turn_kind": row["turn_kind"] or "user",
-                "attachments": attachments_by_turn.get(int(row["id"]), []),
+                "attachments": self._ordered_turn_attachments(row, attachments_by_turn.get(int(row["id"]), [])),
                 **({"raw_json": row["raw_json"] or ""} if include_raw else {}),
             }
             for row in rows

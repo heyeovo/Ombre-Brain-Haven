@@ -35,8 +35,8 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | 文件 | 职责 |
 |------|------|
 | `outlook_store.py` | 个人 Outlook 设备码授权、串行刷新、Graph 日历/To Do、言之资源缓存和短码映射；独立 `state_dir/outlook.sqlite` |
-| `gpt_subscription.py` | Gateway 的 GPT 订阅文字、单张图片与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
-| `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |
+| `gpt_subscription.py` | Gateway 的 GPT 订阅文字、多轮多图与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
+| `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、稳定会话标识、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |
 | `gpt_subscription_proxy.py` | Brain 的 GPT 对外入口：认证后通过既有内部地址转发至独立 Gateway，保留流式/取消语义；不持有授权或创建第二个 GPT 服务 |
 | `gpt_chat_requests.py` | GPT 聊天请求的持久准入登记、同窗并发互斥与重启后防重复执行；只存摘要/状态，不存正文。GPT 用户发送重置长沉默与后台消费唤醒机会均同登记事务提交。 |
 | `gpt_context_audit.py` | GPT 无正文审计的严格字段校验、请求对象指纹、执行阶段、真实 usage 与上游缓存/额度候选完成证据白名单投影；永久删除窗口时清除同 profile/session 证据 |
@@ -201,6 +201,8 @@ POST /auth/login  { password } → set-cookie
 
 WS 模式每窗/profile/persona 保留独立 Node worker，同一 worker 只处理一个命令；request_id/step 的现有准入之外，私有管道另以随机 command_id 绑定全部事件、audit_ack 和 cancel，旧命令事件导致连接作废。Node 复用正常 DevKit 授权/刷新锁，在请求前取得当前访问令牌；认证令牌变化会在下次发送前更换 WS，选择/断开账号关闭该 profile 的空闲 worker 并取消进行中调用。没有独立复制的 OAuth 存储。
 
+GPT 订阅全量 WebSocket 每次握手都带 `session-id`。Gateway 根据准入记录对应的 profile、窗口和协作者生成窗口摘要，helper 结合实际认证使用的 SIWC 登录档案 ID 派生 UUIDv8。手聊、主动唤醒、工具续接和重连共用该标识。切换账号、窗口、协作者或 profile 会隔离，轮换访问令牌或重启进程不改变标识。标识仅用于握手，不进模型输入、请求正文摘要或会话记录。每条物理连接仍有独立随机 socket_id 用于诊断。跨连接命中无保证，HTTP 路线不变。不设置缓存 TTL 或定时保活。
+
 最多 8 个 worker；空闲连接最多保留到 worker 创建满 55 分钟，后续请求不重置总寿命。进行中的请求不被计时器中断，结束后再回收。复用前仍检查 worker 和 WS 的 55 分钟寿命。上游可能提前断开，空闲时限不保证缓存命中。满额只能回收空闲连接，全部忙碌时拒绝。新请求可以全量建连；已发出请求无论是否已有首字，断线/超时/取消均不得自动重发或自动改 HTTP；工具和保存未知继续沿既有核对路径。正常终态前不复用，错误/异常/取消销毁 worker；停服沿既有取消/排空流程关闭活动与空闲进程。池、锁和 socket 仅进程内运行态，不建数据库连接状态表，不发送模型请求保活。
 
 `integrations/gpt_subscription/websocket.mjs` 只负责官方 `wss://api.openai.com/v1/responses` 的 response.create、事件校验及白名单元数据。每次完整传入现有模型输入，不带 stream/background/previous_response_id；store=false。原生工具输出仅交回 runner 一次，下一工具步骤仍发送完整输入。响应开始事件为回执，完成事件必须有匹配响应 ID、completed 状态及输出数组；缺失 usage 保持未知，不从发送字节数推算节省。
@@ -226,13 +228,13 @@ GET  /api/gpt-subscription/connection    # configured/status/sharing/connection_
 POST /api/gpt-subscription/connection    # {action:"select",connection_id} 或 {action:"disconnect"}
 GET  /api/gpt-subscription/connections   # 当前 Haven profile 内的授权登记列表，不返回个人身份或令牌
 GET  /api/gpt-subscription/models        # {ok,models:[{slug,displayName}]}；按账号当前目录顺序，保留 visibility=list，以及 visibility=hide 的 gpt-5.6-sol/gpt-5.6-terra；不补造目录中缺失的模型
-POST /api/gpt-subscription/responses     # 文字、单张用户图片及命名空间函数续接；下述 SSE 契约
+POST /api/gpt-subscription/responses     # 文字、多轮用户图片及命名空间函数续接；下述 SSE 契约
 POST /api/gpt-subscription/cancel        # {request_id} → {ok,cancel_requested,request_id}
 ```
 
 连接状态为 `disconnected | connecting | connected | reauth_required`；另有 `configured`、`login_method=local_ssh_import`、`usage_url`。未配置密钥时 connection GET 返回 `configured:false`，其余请求明确失败，不回退到其他付款线路。`connected` 表示已保存授权；真正使用前在锁内检查并按需刷新。状态中的 `error` 优先于状态标签：密钥/存储问题应修复原文件，不应通过重新登录覆盖。
 
-基本请求正文含 request_id、model、input 和可选 instructions。最多 2000 个输入项、整个正文小于 4 MiB。文字项采用 `{role:"user"|"assistant"|"developer",content:string}`。最多一条 user 消息可使用一组 `[input_text,input_image]`，仅支持解码后不超过 2 MiB 的 JPEG、PNG 或 WebP base64 data URL。Dashboard 可提供含 function 的 namespace tools 和 `include:["reasoning.encrypted_content"]`。续接沿用 request_id，内部 step 为 1–4，并追加前段助手输出和按 call_id 匹配的结果，结果每项最多 8 KiB。这里仅允许受支持的工具输入项，拒绝其他附件、profile、store、conversation 和 previous_response_id。向官方固定 `POST https://api.openai.com/v1/responses` 发 `store:false,stream:true`，不继承环境中的 Platform Key、组织、项目或自定义请求头；HTTP 429 不自动重试。
+基本请求正文含 request_id、model、input 和可选 instructions。最多 2000 个输入项，含图片的完整请求上限 16 MiB，扣除图片 data URL 后仍限 4 MiB。Gateway 按紧凑 JSON 的 UTF-8 字节数校验，两项都预留 1 KiB 用于私有管道。文字项采用 `{role:"user"|"assistant"|"developer",content:string}`。多轮 user 消息可各带一组 `[input_text, ...input_image]`，每组 1–4 张图片。审计中单条 user 消息的字节数上限同步为 16 MiB，只保存摘要。每张仅支持解码后不超过 2 MiB 的 JPEG、PNG 或 WebP base64 data URL。Dashboard 可提供含 function 的 namespace tools 和 `include:["reasoning.encrypted_content"]`。续接沿用 request_id，内部 step 为 1–4，并追加前段助手输出和按 call_id 匹配的结果，结果每项最多 8 KiB。这里仅允许受支持的工具输入项，拒绝其他附件、profile、store、conversation 和 previous_response_id。向官方固定 `POST https://api.openai.com/v1/responses` 发 `store:false,stream:true`，不继承环境中的 Platform Key、组织、项目或自定义请求头；HTTP 429 不自动重试。
 
 Dashboard 使用的 SSE 数据带同名 `type` 和客户端 `request_id`。
 
@@ -589,7 +591,7 @@ Haven Brain 每 30 秒按持久 `due_at` 领取 wake 任务；成功用户/wake 
 - `cc_pro_usage_snapshot` 每个 profile 只保留最近一条 Claude Pro 额度快照，新读取覆盖旧值，不按窗口累积；Dashboard 的展示规则见 dashboard `docs/reference.md`「cc 数据持久化契约」。
 - 严格写入用 `request_id` 防重复，用 `expected_last_round_id` 拒绝基于旧历史的跨设备追加；SQLite `BEGIN IMMEDIATE` 内统一分配下一轮。
 - 正常用户 turn 成功写入时在同一事务按窗口配置只采样一次 `conversation_silence_check_at`，并绑定 `silence_source_turn_id` / `silence_policy_version`；幂等重放不重采样。下一条用户消息进入模型前通过独立原子操作取消仍在未来的 timer。Wake turn 不更新 `last_user_activity_at`，只更新 heartbeat/model 活动；cache deadline 仅随调用端已确认 cache read/write 的请求开始时间刷新。
-- 附件先按窗口暂存，严格写入把有序 ID + SHA-256 纳入幂等指纹并在同一事务绑定轮次；图片接受 JPEG/PNG/WebP（压缩后单张不超过 2MB），上传时从文件头保存宽高并按 Anthropic 视觉缩放规则估算 token；文件接受 PDF/DOCX/MD/TXT/CSV（单个不超过 4MB，并保存浏览器提取的受限正文及其完整注入包装估算），每轮两类合计不超过 4 个。私有读取必须经 Bearer 网关，未绑定附件 24 小时后在后续上传时清理；按 `kind=image/file` 分类清除互不影响，文件清除同时擦除解析正文，但已保存 token 估算保留供历史统计。
+- GPT 历史和按请求查回时，若 `raw_json.gpt_attachment_ids` 与本轮所绑定的附件 ID 完全一致，则按该顺序返回，否则沿用原顺序。附件先按窗口暂存，严格写入把有序 ID + SHA-256 纳入幂等指纹并在同一事务绑定轮次；图片接受 JPEG/PNG/WebP（压缩后单张不超过 2MB），上传时从文件头保存宽高并按 Anthropic 视觉缩放规则估算 token；文件接受 PDF/DOCX/MD/TXT/CSV（单个不超过 4MB，并保存浏览器提取的受限正文及其完整注入包装估算），每轮两类合计不超过 4 个。私有读取必须经 Bearer 网关，未绑定附件 24 小时后在后续上传时清理；按 `kind=image/file` 分类清除互不影响，文件清除同时擦除解析正文，但已保存 token 估算保留供历史统计。
 - `/api/conversation/turn?request_id=` 可在进程重启或换设备后读回严格写入结果；调用端的校验与结果重放见 dashboard `docs/reference.md`「cc 数据持久化契约」。
 - `cc_overrides_json` 保存当前 CC Pro/API 路由及各自模型、力度、thinking 和 API provider 选择；`cc_lanes_json` 按 `subscription` / `api:<provider_id>` 分别保存 Claude 原生 `cc_session_id`、同一恢复指针的 `context_revision` 与 `seen_round_id`。新 CC 会话编号只能和它对应的 revision 成对更新；本轮未取得编号时只推进游标，不得让新 revision 继续指向旧 transcript。编号真实切换时同时保留 `previous_cc_session_id` / `previous_context_revision` / `previous_seen_round_id` 作为上一已知检查点。`rolling_recovery_commit` 以旧 ID、当前 revision 和 `state_version` 三重 CAS 提交人工恢复指针；Dashboard 的 transcript 写入前置条件见 dashboard `docs/reference.md`「cc 数据持久化契约」。成功后在 lane 写入 `last_body_recovery` 计数，不修改或复制 `conversation_turns`。只有该线路的 CC 轮次严格写入成功才推进自身游标；旧 `cc_seen_round_id` 仅保留兼容。
 - `rolling_context_json` 保存固定窗口/按天滚动策略、时区、日界小时、逐日 `raw/review/omit` 三态，以及钉选桶、日记、最近普通桶、feel、随机高重要度桶的已选 ID；钉选桶另存 `pinned_snapshot`（ID、标题、正文、顺序，空数组有效），桶修改/取消钉选/删除不刷新已保存快照；相同选择但快照变化也递增 revision。Dashboard 的快照捕获、背景层读取与各引擎注入见 dashboard `docs/reference.md`「cc 数据持久化契约」。旧 revision 缺快照时首次模型请求先通过 `rolling_pinned_snapshot` 原子补齐 session 和当前 context_versions JSON：按 profile/session/persona + expected_context_revision 校验、拒绝软删除窗口、首次写入胜出，revision/state_version 不变；这是一次性版本补齐，其后快照冻结。审计仅预览不补齐。旧客户端真实修改配置但不提供快照时使快照失效，在下一请求重新初始化；新客户端保存时提供完整新快照，无数据库新列。每次真实修改递增 `context_revision`，记录当时 `context_turn_watermark`，并以 `previous_strategy`、`previous_day_modes` 标明紧邻上一 revision 的策略和日期模式。首次 fixed→rolling 可同时保存 `allow_fixed_body_restore`。CC lane 写入同轮 revision；Dashboard 的 transcript 迁移与正文恢复规则见 dashboard `docs/reference.md`「cc 数据持久化契约」。滚动模式的桶排除集合同步当前 Context：`created` / `breath` 覆盖所有当前 raw 日，`recalled` 覆盖最新 raw 日与当前 revision 重建后的注入；旧召回被剥离或日期退出 raw 后，若无其他原因则允许再次召回。

@@ -25,7 +25,7 @@ test('persistent helper reuses authenticated WS across full-input commands and r
     const callsFile=join(f.directory,'ws-calls');await writeFile(callsFile,'');
     const requests=[{model:'test-model',input:[{role:'user',content:'original'}]},
       {model:'test-model',input:[{role:'user',content:'original'},{role:'assistant',content:'synthetic reply'},{role:'user',content:'next'}]}];
-    const commands=requests.map((request,i)=>({op:'stream',transport:'websocket_full',persistent:true,command_id:String(i+1).repeat(32),request,
+    const commands=requests.map((request,i)=>({op:'stream',transport:'websocket_full',persistent:true,window_scope:scope('window-a'),command_id:String(i+1).repeat(32),request,
       audit_hash:createHash('sha256').update(canonical({...request,store:false,stream:true})).digest('hex')}));
     const received=await new Promise((accept,reject)=>{
       const child=spawn(process.execPath,['--import',pathToFileURL(resolve('test/mock-openai.mjs')).href,
@@ -105,9 +105,12 @@ function helper(f, command, extra = {}) {
   });
 }
 
-test('forwards one inline user image unchanged and refuses additional images before HTTP', async (t) => {
+test('forwards image history and four new images unchanged, rejects a fifth before HTTP', async (t) => {
   const input = [{ role: 'user', content: [{ type: 'input_text', text: '看图' },
     { type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=', detail: 'auto' }] }];
+  const [text, picture] = input[0].content;
+  const group = [text, ...[1,2,3,4].map(n => ({...picture, image_url: 'data:image/png;base64,' + Buffer.from([n]).toString('base64')}))];
+  input.push({role: 'user', content: group});
   const fetchMock = t.mock.method(globalThis, 'fetch', async (_url, init) => {
     assert.deepEqual(JSON.parse(init.body).input, input);
     return new Response('data: {"type":"response.completed","response":{"status":"completed"}}\n\n',
@@ -115,7 +118,7 @@ test('forwards one inline user image unchanged and refuses additional images bef
   });
   const send = (messages) => streamResponse('synthetic-oauth-token', { model: 'test-model', input: messages }, new AbortController().signal);
   await send(input);
-  await assert.rejects(send([...input, ...input]), { code: 'invalid_request' });
+  await assert.rejects(send([{ role: 'user', content: [...group, picture] }]), { code: 'invalid_request' });
   assert.equal(fetchMock.mock.callCount(), 1);
 });
 

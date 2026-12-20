@@ -12,6 +12,8 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
+import time
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -166,6 +168,7 @@ class GPTSubscriptionService:
         self._processes: set[asyncio.subprocess.Process] = set()
         self._changing: set[str] = set()
         self._closing = False
+        self._catalogs: dict[str, tuple[float, tuple, dict]] = {}
         from gpt_ws_workers import GPTWebSocketWorkers
         self._ws = GPTWebSocketWorkers(self)
 
@@ -251,12 +254,46 @@ class GPTSubscriptionService:
         except (ValueError, KeyError, TypeError, asyncio.TimeoutError):
             raise GPTSubscriptionError("transport_interrupted", "GPT 授权进程中断；请检查连接状态后重试。", retryable=True) from None
 
+    def _catalog_revision(self, scope: str) -> tuple | None:
+        # A local import can replace credentials outside this process. Never open
+        # their contents here, or reuse metadata across a changed file or key.
+        if not self.key_file or self._closing:
+            return None
+        stamps = []
+        try:
+            for path in (Path(self.root) / scope / "chatgpt-auth.json", Path(self.key_file)):
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    return None
+                stamps.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        except OSError:
+            return None
+        return tuple(stamps)
+
+    async def model_catalog(self, profile_id: str, *, allow_cached: bool) -> dict:
+        scope = self.scope(profile_id)
+        revision = self._catalog_revision(scope)
+        cached = self._catalogs.get(scope)
+        if (allow_cached and revision and cached and cached[0] > time.monotonic()
+                and cached[1] == revision and profile_id not in self._changing):
+            return cached[2]
+        self._catalogs.pop(scope, None)
+        result = await self.call(profile_id, "models")
+        if (revision and result.get("ok") and not result.get("error")
+                and isinstance(result.get("models"), list) and result["models"]
+                and profile_id not in self._changing and revision == self._catalog_revision(scope)):
+            if len(self._catalogs) >= 64:
+                self._catalogs.pop(next(iter(self._catalogs)))
+            self._catalogs[scope] = (time.monotonic() + 30, revision, {"ok": True, "models": result["models"]})
+        return result
+
     async def call(self, profile_id: str, op: str, **params) -> dict:
         if op not in {"status", "models", "profiles", "select", "disconnect"}:
             raise GPTSubscriptionError("invalid_request", "不支持的授权操作。", 400)
         if op in {"select", "disconnect"}:
             if profile_id in self._changing:
                 raise GPTSubscriptionError("connection_busy", "授权正在变更，请稍后重试。", 409, True)
+            self._catalogs.pop(self.scope(profile_id), None)
             self._changing.add(profile_id)
         process = None
         try:

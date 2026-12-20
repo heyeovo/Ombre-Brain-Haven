@@ -94,6 +94,11 @@ class GPTSubscriptionProxyTest(unittest.IsolatedAsyncioTestCase):
     def path(self, operation):
         return f"/gateway/api/gpt-subscription/{operation}"
 
+    async def test_chat_catalog_only_forwards_allowlisted_hint(self):
+        response = await self.client.get(self.path("models") + "?purpose=chat&profile_id=ignored")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.calls[-1]["query"], "purpose=chat")
+
     async def test_state_models_management_admission_and_cancel_reach_owner(self):
         for method, operation in [("GET", "connection"), ("POST", "connection"),
                 ("GET", "connections"), ("GET", "models"), ("POST", "chat-requests"), ("POST", "cancel")]:

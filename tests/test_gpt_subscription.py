@@ -42,6 +42,48 @@ class GPTSubscriptionContractTest(unittest.IsolatedAsyncioTestCase):
     def body(self, **changes):
         return {"request_id": "req-1", "model": "test-model", "input": [{"role": "user", "content": "text"}], **changes}
 
+    async def test_only_internal_chat_hint_requests_cached_metadata(self):
+        service = SimpleNamespace(model_catalog=AsyncMock(return_value={"ok": True, "models": []}))
+        handler = gateway(service)
+        for query, allowed in ((b"", False), (b"purpose=chat&profile_id=unknown", True)):
+            req = request("models", method="GET")
+            req.scope["query_string"] = query
+            response = await handler.handle_gpt_subscription(req)
+            self.assertEqual(response.status_code, 200)
+            service.model_catalog.assert_awaited_with("trusted-profile", allow_cached=allowed)
+
+    async def test_catalog_reuses_only_live_matching_profile_and_credential_revision(self):
+        with tempfile.TemporaryDirectory() as root:
+            key = Path(root) / "key"
+            key.write_bytes(b"synthetic")
+            service = GPTSubscriptionService(root, key_file=str(key))
+            for profile in ("a", "b"):
+                folder = Path(service.root) / service.scope(profile)
+                folder.mkdir(parents=True)
+                (folder / "chatgpt-auth.json").write_bytes(b"fixture")
+            service.call = AsyncMock(return_value={"ok": True, "models": [{"slug": "demo"}]})
+            async def read(profile="a", cached=True):
+                return await service.model_catalog(profile, allow_cached=cached)
+            await read()
+            await read()
+            self.assertEqual(service.call.await_count, 1)
+            await read("b")
+            await read(cached=False)
+            self.assertEqual(service.call.await_count, 3)
+            auth = Path(service.root) / service.scope("a") / "chatgpt-auth.json"
+            auth.write_bytes(b"replaced fixture")
+            await read()
+            key.write_bytes(b"rotated synthetic key")
+            await read()
+            self.assertEqual(service.call.await_count, 5)
+            scope = service.scope("a")
+            _, revision, data = service._catalogs[scope]
+            service._catalogs[scope] = (0, revision, data)
+            service.call.return_value = {"ok": False}
+            self.assertFalse((await read())["ok"])
+            self.assertFalse((await read())["ok"])
+            self.assertEqual(service.call.await_count, 7)
+
     async def test_no_browser_or_body_override_of_profile_and_no_http_import(self):
         service = SimpleNamespace(key_file="configured", call=AsyncMock(return_value={"ok": True, "status": "connected"}))
         handler = gateway(service)

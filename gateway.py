@@ -2701,7 +2701,10 @@ class GatewayService:
                 if op == "status" and not service.key_file:
                     return JSONResponse({"ok": True, "configured": False, "status": "disconnected", "sharing": False,
                                          "login_method": "local_ssh_import", "limits": None}, headers=headers)
-                result = await service.call(profile_id, op)
+                if op == "models":
+                    result = await service.model_catalog(profile_id, allow_cached=request.query_params.get("purpose") == "chat")
+                else:
+                    result = await service.call(profile_id, op)
                 return JSONResponse(result, status_code=self._gpt_result_status(result), headers=headers)
             raw = bytearray()
             async for chunk in request.stream():

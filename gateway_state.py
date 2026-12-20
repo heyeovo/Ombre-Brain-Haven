@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agent_wake_store import (AgentWakeStore, delete_agent_wake_session_records, initialize_agent_wake_schema,
                               _alarm_payloads, _insert_alarm, _delete_alarms, _sync_alarm_mirror,
-                              GPT_WAKE_LANE, GPT_WAKE_SWITCHES, GPT_WAKE_HOURS,
+                              GPT_WAKE_LANE, GPT_WAKE_SWITCHES, GPT_WAKE_HOURS, GPT_WAKE_SLOTS,
+                              KEEPALIVE_LIMITS, KEEPALIVE_TIMES, WAKE_FLAGS, wake_defaults, keepalive_deadline,
                               gpt_wake_can_save, heartbeat_policy, record_gpt_wake_user_activity, validate_heartbeat_policy)
 from bark_notifications import BarkNotificationStore, initialize_bark_notification_schema
 from conversation_slice_store import (
@@ -307,31 +308,13 @@ class GatewayStateStore:
 
     @staticmethod
     def _agent_wake_due_at(values: dict[str, Any]) -> str:
-        if values.get("lane_id") == GPT_WAKE_LANE:
-            return AgentWakeStore._computed_due_at(values)
-        candidates: list[str] = []
-        if (
-            bool(values.get("keepalive_enabled"))
-            and not bool(values.get("keepalive_paused_until_user"))
-            and str(values.get("cache_keepalive_deadline") or "")
-        ):
-            candidates.append(str(values["cache_keepalive_deadline"]))
-        if bool(values.get("agent_wake_enabled")) and str(values.get("next_agent_wake_at") or ""):
-            candidates.append(str(values["next_agent_wake_at"]))
-        if (
-            bool(values.get("conversation_silence_enabled"))
-            and str(values.get("conversation_silence_check_at") or "")
-        ):
-            candidates.append(str(values["conversation_silence_check_at"]))
-        if bool(values.get("agent_wake_enabled")) and str(values.get("followup_at") or ""):
-            candidates.append(str(values["followup_at"]))
-        return min(candidates) if candidates else ""
+        return AgentWakeStore._computed_due_at(values)
 
     @staticmethod
     def _agent_wake_payload(row: sqlite3.Row | None) -> dict[str, Any]:
         if row is None:
             return {}
-        payload = dict(row)
+        payload = wake_defaults(dict(row))
         for key in (
             "keepalive_enabled", "keepalive_paused_until_user", "agent_wake_enabled",
             "conversation_silence_enabled", "bark_notification_enabled",
@@ -409,20 +392,19 @@ class GatewayStateStore:
             values["last_model_activity_at"] = model_activity_at
         if cache_refresh_at:
             values["last_cache_refresh_at"] = cache_refresh_at
-            values["cache_keepalive_deadline"] = cls._agent_wake_timestamp(
-                datetime.fromisoformat(cache_refresh_at) + timedelta(minutes=55)
-            )
+            values["cache_keepalive_deadline"] = keepalive_deadline(values)
             values["cache_state"] = "warm"
         values["retry_at"] = ""
         values["consecutive_failures"] = 0
         values["last_error"] = ""
 
         if turn_kind == "user":
-            if (lane_id == GPT_WAKE_LANE and update.get("arm_long_silence") is True
-                    and values["long_silence_request_id"] == source_request_id):
+            if (update.get("arm_long_silence") is True
+                    and (lane_id != GPT_WAKE_LANE or values["long_silence_request_id"] == source_request_id)):
+                values.update(long_silence_first_used=0, long_silence_second_used=0)
                 values["long_silence_anchor_at"] = model_activity_at or now_iso
                 conn.execute("""
-                    UPDATE agent_wake_schedules SET long_silence_anchor_at=?
+                    UPDATE agent_wake_schedules SET long_silence_anchor_at=?, long_silence_first_used=0, long_silence_second_used=0
                     WHERE profile_id=? AND session_id=? AND lane_id=?
                 """, (values["long_silence_anchor_at"], *scope))
             if lane_id != GPT_WAKE_LANE:
@@ -450,7 +432,12 @@ class GatewayStateStore:
             wake_cause = str(update.get("wake_cause") or "")
             wake_event = update.get("agent_wake") if isinstance(update.get("agent_wake"), dict) else {}
             wake_at = cls._agent_wake_timestamp(wake_event.get("at")) if wake_event.get("at") else ""
-            if wake_cause == "conversation_silence":
+            if wake_cause in GPT_WAKE_SLOTS and lane_id != GPT_WAKE_LANE:
+                used = f"{wake_cause}_used"
+                values[used] = 1
+                conn.execute(f"""UPDATE agent_wake_schedules SET {used}=1
+                    WHERE profile_id=? AND session_id=? AND lane_id=?""", scope)
+            elif wake_cause == "conversation_silence":
                 values["conversation_silence_check_at"] = ""
                 values["silence_source_turn_id"] = 0
                 values["silence_policy_version"] = ""
@@ -1189,6 +1176,9 @@ class GatewayStateStore:
         conn.execute("""CREATE TABLE IF NOT EXISTS cc_agent_wake_prompt (
             id TEXT PRIMARY KEY CHECK (id = 'default'), instructions TEXT NOT NULL,
             tool_description TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS gpt_agent_wake_prompt (
+            id TEXT PRIMARY KEY CHECK (id = 'default'), instructions TEXT NOT NULL,
+            tool_description TEXT NOT NULL, updated_at TEXT NOT NULL)""")
         initialize_agent_wake_schema(conn)
         initialize_bark_notification_schema(conn)
         try:
@@ -1709,31 +1699,31 @@ class GatewayStateStore:
         conn.commit()
         conn.close()
 
-    def load_cc_agent_wake_prompt(self) -> dict[str, Any] | None:
+    def load_cc_agent_wake_prompt(self, *, gpt: bool = False) -> dict[str, Any] | None:
         conn = self._connect()
         try:
-            row = conn.execute("SELECT instructions, tool_description, updated_at FROM cc_agent_wake_prompt WHERE id = 'default'").fetchone()
+            row = conn.execute(f"SELECT instructions, tool_description, updated_at FROM {'gpt_agent_wake_prompt' if gpt else 'cc_agent_wake_prompt'} WHERE id = 'default'").fetchone()
             return dict(row) if row else None
         finally:
             conn.close()
 
-    def save_cc_agent_wake_prompt(self, instructions: str, tool_description: str) -> dict[str, Any]:
+    def save_cc_agent_wake_prompt(self, instructions: str, tool_description: str, *, gpt: bool = False) -> dict[str, Any]:
         from utils import now_iso
         value = {"instructions": instructions, "tool_description": tool_description, "updated_at": now_iso()}
         conn = self._connect()
         try:
             with conn:
-                conn.execute("INSERT OR REPLACE INTO cc_agent_wake_prompt VALUES ('default', ?, ?, ?)",
+                conn.execute(f"INSERT OR REPLACE INTO {'gpt_agent_wake_prompt' if gpt else 'cc_agent_wake_prompt'} VALUES ('default', ?, ?, ?)",
                              (instructions, tool_description, value["updated_at"]))
         finally:
             conn.close()
         return value
 
-    def delete_cc_agent_wake_prompt(self) -> None:
+    def delete_cc_agent_wake_prompt(self, *, gpt: bool = False) -> None:
         conn = self._connect()
         try:
             with conn:
-                conn.execute("DELETE FROM cc_agent_wake_prompt WHERE id = 'default'")
+                conn.execute(f"DELETE FROM {'gpt_agent_wake_prompt' if gpt else 'cc_agent_wake_prompt'} WHERE id = 'default'")
         finally:
             conn.close()
 
@@ -2631,8 +2621,10 @@ class GatewayStateStore:
             "followup_at", "followup_source_turn_id", "followup_min_minutes",
             "followup_max_count", "followup_count",
         }
+        allowed |= (GPT_WAKE_SWITCHES - {"heartbeat_enabled"}) | GPT_WAKE_HOURS | WAKE_FLAGS
+        allowed |= KEEPALIVE_TIMES | set(KEEPALIVE_LIMITS)
         if lane == GPT_WAKE_LANE:
-            allowed |= GPT_WAKE_SWITCHES | GPT_WAKE_HOURS | {"heartbeat_policy"}
+            allowed |= {"heartbeat_enabled", "heartbeat_policy"}
         unknown = set(changes) - allowed
         if unknown:
             raise ValueError(f"unsupported agent wake fields: {', '.join(sorted(unknown))}")
@@ -2648,7 +2640,15 @@ class GatewayStateStore:
                 raise SessionStateConflictError(int(expected_version), actual_version)
             values = dict(row)
             for key, value in changes.items():
-                if key == "heartbeat_policy":
+                if key in KEEPALIVE_LIMITS:
+                    if type(value) is not int or not 1 <= value <= KEEPALIVE_LIMITS[key]:
+                        raise ValueError(f"invalid {key}")
+                    values[key] = value
+                elif key in KEEPALIVE_TIMES:
+                    if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+                        raise ValueError(f"{key} must be HH:mm")
+                    values[key] = value
+                elif key == "heartbeat_policy":
                     values["heartbeat_policy_json"] = json.dumps(validate_heartbeat_policy(value), sort_keys=True)
                 elif key in GPT_WAKE_HOURS:
                     hours = float(value)
@@ -2659,14 +2659,11 @@ class GatewayStateStore:
                     except OverflowError as exc:
                         raise ValueError("long silence hours are too large") from exc
                     values[key] = hours
-                elif key in GPT_WAKE_SWITCHES:
+                elif key in GPT_WAKE_SWITCHES | WAKE_FLAGS | {"keepalive_enabled", "keepalive_paused_until_user"}:
                     if not isinstance(value, bool):
                         raise ValueError(f"{key} must be boolean")
                     values[key] = int(value)
-                elif key in {
-                    "keepalive_enabled", "keepalive_paused_until_user", "agent_wake_enabled",
-                    "conversation_silence_enabled", "bark_notification_enabled",
-                }:
+                elif key in {"agent_wake_enabled", "conversation_silence_enabled", "bark_notification_enabled"}:
                     values[key] = int(bool(value))
                 elif key in {"next_agent_wake_at", "conversation_silence_check_at", "followup_at"}:
                     values[key] = self._agent_wake_timestamp(value)
@@ -2700,11 +2697,17 @@ class GatewayStateStore:
                 values["silence_policy_version"] = ""
             if int(values.get("silence_min_minutes") or 8) > int(values.get("silence_max_minutes") or 25):
                 raise ValueError("silence_min_minutes cannot exceed silence_max_minutes")
-            if lane == GPT_WAKE_LANE and (
-                values["heartbeat_enabled"] != row["heartbeat_enabled"]
-                or ("heartbeat_policy" in changes and heartbeat_policy(values) != heartbeat_policy(dict(row)))
-            ):
-                values["heartbeat_at"] = ""
+            if "heartbeat_enabled" in changes and "keepalive_enabled" not in changes:
+                values["keepalive_enabled"] = values["heartbeat_enabled"]
+            if "heartbeat_policy" in changes:
+                policy = heartbeat_policy(values)
+                values.update(keepalive_minutes=policy["min_minutes"], keepalive_daily_limit=min(144, policy["daily_limit"]),
+                              keepalive_sleep_start=policy["sleep_start"], keepalive_sleep_end=policy["sleep_end"],
+                              keepalive_sleep_enabled=int(policy["sleep_start"] != policy["sleep_end"]))
+            if values["keepalive_sleep_enabled"] and values["keepalive_sleep_start"] == values["keepalive_sleep_end"]:
+                raise ValueError("sleep times must differ")
+            if values["cache_keepalive_deadline"] and values["last_cache_refresh_at"]:
+                values["cache_keepalive_deadline"] = keepalive_deadline(values)
             values["due_at"] = self._agent_wake_due_at(values)
             conn.execute(
                 """
@@ -2743,15 +2746,18 @@ class GatewayStateStore:
                     profile, session, lane,
                 ),
             )
-            if lane == GPT_WAKE_LANE:
-                conn.execute("""
-                    UPDATE agent_wake_schedules SET long_silence_enabled=?, long_silence_first_hours=?,
-                        long_silence_second_hours=?, random_wake_enabled=?, heartbeat_enabled=?,
-                        heartbeat_policy_json=?, heartbeat_at=?
-                    WHERE profile_id=? AND session_id=? AND lane_id=?
-                """, (values["long_silence_enabled"], values["long_silence_first_hours"],
-                      values["long_silence_second_hours"], values["random_wake_enabled"], values["heartbeat_enabled"],
-                      values["heartbeat_policy_json"], values["heartbeat_at"], profile, session, lane))
+            conn.execute("""
+                UPDATE agent_wake_schedules SET long_silence_enabled=:long_silence_enabled,
+                    long_silence_first_hours=:long_silence_first_hours, long_silence_second_hours=:long_silence_second_hours,
+                    random_wake_enabled=:random_wake_enabled, heartbeat_enabled=0, heartbeat_at='',
+                    heartbeat_policy_json=:heartbeat_policy_json, wake_mcp_enabled=:wake_mcp_enabled,
+                    wake_enabled=:wake_enabled,
+                    keepalive_minutes=:keepalive_minutes, keepalive_daily_limit=:keepalive_daily_limit,
+                    keepalive_idle_hours=:keepalive_idle_hours, keepalive_sleep_enabled=:keepalive_sleep_enabled,
+                    keepalive_sleep_start=:keepalive_sleep_start, keepalive_sleep_end=:keepalive_sleep_end,
+                    cache_keepalive_deadline=:cache_keepalive_deadline
+                WHERE profile_id=:profile_id AND session_id=:session_id AND lane_id=:lane_id
+            """, values)
             if 'next_agent_wake_at' in changes:
                 _delete_alarms(conn, (profile, session, lane))
                 _insert_alarm(conn, (profile, session, lane), at=values['next_agent_wake_at'], reason=values['wake_reason'])
@@ -2800,6 +2806,7 @@ class GatewayStateStore:
                 SELECT 1 FROM agent_wake_schedules WHERE profile_id=? AND session_id=? AND lane_id=?
             """, (profile, session, GPT_WAKE_LANE)).fetchone():
                 record_gpt_wake_user_activity(conn, profile, session, activity_dt)
+            values.update(long_silence_anchor_at="", long_silence_first_used=0, long_silence_second_used=0)
             values["last_user_activity_at"] = activity_iso
             values["keepalive_paused_until_user"] = 0
             values["followup_at"] = ""
@@ -2810,6 +2817,7 @@ class GatewayStateStore:
                 """
                 UPDATE agent_wake_schedules
                 SET last_user_activity_at = ?, keepalive_paused_until_user = 0,
+                    long_silence_anchor_at='', long_silence_first_used=0, long_silence_second_used=0,
                     conversation_silence_check_at = ?, silence_source_turn_id = ?,
                     silence_policy_version = ?,
                     followup_at = '', followup_source_turn_id = 0, followup_count = 0,
@@ -3039,6 +3047,18 @@ class GatewayStateStore:
                 conn, safe_profile_id, safe_session_id, safe_request_id
             ):
                 raise ValueError("GPT agent wake is no longer active")
+            if source_name == "cc" and safe_turn_kind == "agent_wake":
+                # Legacy direct commits have no run. A scheduler-owned commit
+                # must still belong to the same active schedule.
+                stale_run = conn.execute("""
+                    SELECT 1 FROM agent_wake_runs r
+                    LEFT JOIN agent_wake_schedules s USING (profile_id, session_id, lane_id)
+                    WHERE r.wake_id=? AND r.profile_id=? AND r.session_id=?
+                      AND (r.lane_id!=? OR r.status!='running' OR s.schedule_version IS NULL
+                           OR r.schedule_version!=s.schedule_version OR r.lease_owner!=s.lease_owner)
+                """, (safe_request_id, safe_profile_id, safe_session_id, safe_lane_id)).fetchone()
+                if stale_run:
+                    raise ValueError("CC agent wake is no longer active")
             rolling_context = self._json_object(session["rolling_context_json"]) if session is not None else {}
             chat_day = _conversation_chat_day(
                 created_at,

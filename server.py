@@ -16895,6 +16895,7 @@ if __name__ == "__main__":
                 _GwRoute("/gateway/api/persona/exchange", _gw_persona_exchange, methods=["POST"]),
                 _GwRoute("/gateway/api/cc/personas", _gw_cc_personas, methods=["GET", "POST", "DELETE"]),
                 _GwRoute("/gateway/api/cc/agent-wake-prompt", _gw_cc_agent_wake_prompt, methods=["GET", "PUT", "DELETE"]),
+                _GwRoute("/gateway/api/gpt/agent-wake-prompt", _gw_cc_agent_wake_prompt, methods=["GET", "PUT", "DELETE"]),
                 _GwRoute("/gateway/api/cc/appearance", _gw_cc_appearance, methods=["GET", "POST"]),
                 _GwRoute("/gateway/api/cc/appearance/background", _gw_cc_appearance_background, methods=["GET", "POST", "DELETE"]),
                 _GwRoute("/gateway/api/cc/upstream", _gw_cc_upstream, methods=["GET", "POST"]),

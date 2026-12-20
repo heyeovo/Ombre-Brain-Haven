@@ -291,60 +291,130 @@ def complete_user_reply(gateway, request_id, at, *, last_round=0):
     )
 
 
-def test_heartbeat_policy_is_configurable_with_sleep_intervals_and_daily_cap(window):
-    gateway, version = window
-    store = AgentWakeStore(gateway.db_path)
-    policy = {**HEARTBEAT_DEFAULTS, "min_minutes": 96, "max_minutes": 100, "daily_limit": 1}
-    config = settings(gateway, heartbeat_enabled=True, heartbeat_policy=policy)
-    assert config["heartbeat_policy"] == policy
-    with pytest.raises(ValueError):
-        settings(gateway, heartbeat_policy={**policy, "sleep_start": "3:00"})
+def warm(gateway, scope=SCOPE, at=NOW, request="user", last=0):
+    if scope == SCOPE:
+        assert receipt(gateway, request, at=at)["ok"]
+    gateway.commit_conversation_turn(
+        **scope, persona_id="ombre", request_id=request, expected_last_round_id=last,
+        user_text="fixture", assistant_text="reply", source=GPT_WAKE_LANE if scope == SCOPE else "cc",
+        created_at=at, agent_wake_update={"arm_long_silence": True, "model_activity_at": at.isoformat(),
+                                          "cache_refresh_at": at.isoformat()},
+    )
+    if scope == SCOPE:
+        assert receipt(gateway, request, action="finish")["ok"]
 
-    sleep_start = NOW - timedelta(hours=5)
-    with patch("agent_wake_store.random.randint", side_effect=lambda lower, _upper: lower) as draw:
-        assert not claim(store, sleep_start)
-        draw.assert_called_once_with(180, 240)
-        first_at = sleep_start + timedelta(hours=3)
-        run = claim(AgentWakeStore(gateway.db_path), first_at)
-        assert run["cause"] == "agent_heartbeat"
-        begin(store, run, first_at)
-        assert receipt(gateway, run["wake_id"], at=first_at, wake_version=version)["ok"]
-        assert not receipt(gateway, run["wake_id"], at=first_at, wake_version=version)["ok"]
-        finish(store, run)
-        next_due = gateway.get_agent_wake_schedule(**SCOPE)
-        assert next_due["heartbeat_count"] == 1
-        next_day = NOW + timedelta(hours=16)
-        assert next_due["heartbeat_at"] == (next_day + timedelta(minutes=96)).isoformat()
-        assert not claim(store, next_day - timedelta(seconds=1))
-        assert claim(store, next_day + timedelta(minutes=96))["cause"] == "agent_heartbeat"
+
+def test_unified_keepalive_refresh_and_noop_admission(window):
+    gateway, _ = window
+    store = AgentWakeStore(gateway.db_path)
+    config = settings(gateway, keepalive_enabled=True, keepalive_daily_limit=1)
+    assert config["keepalive_minutes"] == 40 and config["wake_mcp_enabled"] is False
+    assert not claim(store, NOW)
+    warm(gateway)
+    warm(gateway, at=NOW + timedelta(minutes=10), request="user2", last=1)
+    assert not claim(store, NOW + timedelta(minutes=40))
+    at = NOW + timedelta(minutes=50)
+    run = claim(store, at)
+    assert run["cause"] == "cache_keepalive"
+    begin(store, run, at)
+    with gateway._connect() as conn:
+        version = conn.execute("SELECT state_version FROM conversation_sessions").fetchone()[0]
+    assert receipt(gateway, run["wake_id"], at=at, wake_version=version)["ok"]
+    assert not receipt(gateway, run["wake_id"], at=at, wake_version=version)["ok"]
+    gateway.commit_conversation_turn(
+        **SCOPE, persona_id="ombre", request_id=run["wake_id"], expected_last_round_id=2,
+        user_text="", assistant_text="", source=GPT_WAKE_LANE, turn_kind="agent_wake",
+        agent_wake_update={"wake_cause": run["cause"], "agent_wake": {"wake_id": run["wake_id"]},
+                           "cache_refresh_at": at.isoformat()}, created_at=at,
+    )
+    current = gateway.get_agent_wake_schedule(**SCOPE)
+    assert current["keepalive_count"] == 1
+    assert current["last_cache_refresh_at"] == at.isoformat()
+    assert current["due_at"] == (NOW + timedelta(hours=16)).isoformat()
+    assert not claim(store, NOW + timedelta(hours=2))
+    assert claim(store, NOW + timedelta(hours=16))["cause"] == "cache_keepalive"
 
 
 @pytest.mark.parametrize("neighbor", ["random", "alarm"])
-def test_heartbeat_skips_nearby_wake_without_consuming_daily_count(window, neighbor):
-    gateway, version = window
+def test_keepalive_yields_to_another_due_wake(window, neighbor):
+    gateway, _ = window
     store = AgentWakeStore(gateway.db_path)
-    start = NOW + timedelta(hours=2)
-    settings(gateway, heartbeat_enabled=True)
+    warm(gateway)
+    due = NOW + timedelta(minutes=40)
+    settings(gateway, keepalive_enabled=True)
     if neighbor == "random":
         settings(gateway, random_wake_enabled=True)
     else:
-        settings(gateway, agent_wake_enabled=True, next_agent_wake_at=(start + timedelta(minutes=120)).isoformat())
-    with patch("agent_wake_store.random.sample", return_value=[7200, 14400]), patch(
-        "agent_wake_store.random.randint", return_value=90
-    ):
-        assert not claim(store, start)
-        first_at = start + timedelta(minutes=90)
-        skipped = claim(store, first_at)
-        assert skipped["cause"] == "agent_heartbeat"
-        begin(store, skipped, first_at)
-        assert receipt(gateway, skipped["wake_id"], at=first_at, wake_version=version)["code"] == "wake_superseded"
-        finish(store, skipped, "superseded")
+        settings(gateway, agent_wake_enabled=True, next_agent_wake_at=due.isoformat())
+    with patch("agent_wake_store.random.sample", return_value=[2400, 14400]):
+        assert not claim(store, NOW)
+    assert claim(store, due)["cause"] == ("random_wake_first" if neighbor == "random" else "agent_schedule")
     status = gateway.get_agent_wake_schedule(**SCOPE)
-    assert status["heartbeat_count"] == 0
-    assert status["heartbeat_at"] == (start + timedelta(minutes=180)).isoformat()
-    neighbor_run = claim(store, start + timedelta(minutes=120))
-    assert neighbor_run["cause"] == ("random_wake_first" if neighbor == "random" else "agent_schedule")
+    assert status["keepalive_count"] == 0 and not status["cache_keepalive_deadline"]
 
+
+def test_settings_and_user_resume(window):
+    gateway, _ = window
+    store = AgentWakeStore(gateway.db_path)
+    warm(gateway)
+    for key, value in (("keepalive_minutes", True), ("keepalive_daily_limit", 145),
+                       ("keepalive_sleep_start", "3:00"), ("keepalive_idle_hours", 0), ("wake_mcp_enabled", 1)):
+        with pytest.raises(ValueError):
+            settings(gateway, **{key: value})
+    config = settings(gateway, keepalive_enabled=True, keepalive_sleep_enabled=True,
+                      keepalive_sleep_start="22:00", keepalive_sleep_end="09:00", wake_mcp_enabled=True)
+    assert config["due_at"] == (NOW + timedelta(hours=1)).isoformat()
+    assert config["wake_mcp_enabled"] is True
+    assert not settings(gateway, keepalive_enabled=False)["due_at"]
+    assert not settings(gateway, keepalive_enabled=True, keepalive_paused_until_user=True)["due_at"]
+    assert receipt(gateway, "resume", at=NOW + timedelta(minutes=30))["ok"]
+    assert not gateway.get_agent_wake_schedule(**SCOPE)["keepalive_paused_until_user"]
+    settings(gateway, keepalive_idle_hours=1)
+    assert not claim(store, NOW + timedelta(minutes=90))
+    assert gateway.get_agent_wake_schedule(**SCOPE)["keepalive_paused_until_user"]
+
+
+def test_legacy_heartbeat_migrates_once(window):
+    gateway, _ = window
+    settings(gateway, long_silence_enabled=True)
+    with gateway._connect() as conn:
+        conn.execute("ALTER TABLE agent_wake_schedules DROP COLUMN keepalive_minutes")
+        conn.execute("""UPDATE agent_wake_schedules SET heartbeat_enabled=1, heartbeat_at=?, due_at=?,
+            heartbeat_policy_json=?, heartbeat_count=2, heartbeat_day=?""",
+            (NOW.isoformat(), NOW.isoformat(), json.dumps({**HEARTBEAT_DEFAULTS, "min_minutes": 95}),
+             NOW.date().isoformat()))
+    current = AgentWakeStore(gateway.db_path).get_schedule(**SCOPE)
+    assert current["keepalive_enabled"] and not current["heartbeat_enabled"]
+    assert current["keepalive_minutes"] == 95 and current["keepalive_count"] == 2
+    assert not current["due_at"] and not current["heartbeat_at"]
+    settings(gateway, keepalive_enabled=False, keepalive_minutes=41)
+    current = AgentWakeStore(gateway.db_path).get_schedule(**SCOPE)
+    assert not current["keepalive_enabled"] and current["keepalive_minutes"] == 41
+
+
+@pytest.mark.parametrize("cause", ["random_wake_first", "long_silence_first"])
+def test_cc_optional_wakes_run_without_gpt_and_are_consumed_on_save(window, cause):
+    gateway, _ = window
+    store = AgentWakeStore(gateway.db_path)
+    scope = {**SCOPE, "session_id": "cc", "lane_id": "subscription"}
+    config = gateway.patch_agent_wake_schedule(**scope, expected_version=None, changes={
+        "random_wake_enabled": cause.startswith("random"), "long_silence_enabled": cause.startswith("long"),
+    })
+    assert config["wake_mcp_enabled"] is True and config["keepalive_minutes"] == 55
+    warm(gateway, scope)
+    with patch("agent_wake_store.random.sample", return_value=[7200, 14400]):
+        assert not store.claim_due_schedule(owner="worker", now=NOW)
+    at = NOW + timedelta(hours=2)
+    run = store.claim_due_schedule(owner="worker", now=at)["run"]
+    assert run["cause"] == cause
+    begin(store, run, at)
+    gateway.commit_conversation_turn(
+        **scope, persona_id="ombre", request_id=run["wake_id"], expected_last_round_id=1,
+        user_text="", assistant_text="wake", source="cc", turn_kind="agent_wake",
+        agent_wake_update={"wake_cause": cause, "agent_wake": {"wake_id": run["wake_id"]}}, created_at=at,
+    )
+    assert gateway.get_agent_wake_schedule(**scope)[cause + "_used"]
+    assert not store.claim_due_schedule(owner="worker", now=at)
 
 
 @pytest.mark.parametrize("has_alarm", [False, True])
@@ -364,3 +434,47 @@ def test_migration_discards_only_the_old_user_send_based_deadline(window, has_al
     assert schedule["due_at"] == alarm_at
     assert schedule["long_silence_anchor_at"] == ""
     assert AgentWakeStore(gateway.db_path).get_schedule(**SCOPE)["due_at"] == alarm_at
+
+def test_cc_pause_in_flight_prevents_save_and_isolated_by_profile(window):
+    gateway, _ = window
+    store = AgentWakeStore(gateway.db_path)
+    scope = {**SCOPE, "session_id": "cc", "lane_id": "subscription"}
+    config = gateway.patch_agent_wake_schedule(**scope, expected_version=None, changes={"keepalive_enabled": True})
+    warm(gateway, scope)
+    at = NOW + timedelta(minutes=config["keepalive_minutes"])
+    run = store.claim_due_schedule(owner="worker", now=at)["run"]
+    begin(store, run, at)
+    paused = gateway.patch_agent_wake_schedule(**scope, expected_version=run["schedule_version"],
+                                               changes={"keepalive_paused_until_user": True})
+    assert paused["keepalive_count"] == 1 and not paused["due_at"]
+    with pytest.raises(ValueError, match="no longer active"):
+        gateway.commit_conversation_turn(
+            **scope, persona_id="ombre", request_id=run["wake_id"], expected_last_round_id=1,
+            user_text="", assistant_text="late", source="cc", turn_kind="agent_wake",
+            agent_wake_update={"wake_cause": "cache_keepalive", "cache_refresh_at": at.isoformat()}, created_at=at,
+        )
+    other = gateway.get_agent_wake_schedule(**{**scope, "profile_id": "other"}, create=True)
+    assert not other["keepalive_enabled"] and other["keepalive_count"] == 0
+    assert not store.claim_due_schedule(owner="worker", now=at)
+
+@pytest.mark.parametrize("lane", [GPT_WAKE_LANE, "subscription"])
+def test_master_switch_keeps_alarms_and_recalculates_from_latest_refresh(window, lane):
+    gateway, _ = window
+    store = AgentWakeStore(gateway.db_path)
+    scope = {**SCOPE, "lane_id": lane}
+
+    def change(**changes):
+        return gateway.patch_agent_wake_schedule(**scope, expected_version=None, changes=changes)
+
+    before = change(agent_wake_enabled=True, keepalive_enabled=True, next_agent_wake_at=NOW.isoformat())
+    assert before["wake_enabled"] is True
+    run = claim(store, NOW)
+    paused = change(wake_enabled=False)
+    assert paused["alarms"] == before["alarms"] and not paused["due_at"]
+    assert store.begin_run(wake_id=run["wake_id"], owner="worker", now=NOW)["status"] == "superseded"
+    warm(gateway, scope)
+    assert not claim(store, NOW + timedelta(hours=1))
+    resumed = change(wake_enabled=True)
+    assert resumed["cache_keepalive_deadline"] == (NOW + timedelta(minutes=before["keepalive_minutes"])).isoformat()
+    assert resumed["alarms"] == before["alarms"]
+    assert claim(store, NOW)["cause"] == "agent_schedule"

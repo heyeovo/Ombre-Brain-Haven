@@ -195,6 +195,8 @@ POST /auth/login  { password } → set-cookie
 
 ### GPT 订阅授权与传输（Gateway）
 
+模型目录（2026-12-20）：仅内部 GET models 的 `purpose=chat` 允许使用 Gateway 进程内 30 秒缓存，Brain 代理只透传此白名单提示。按服务端 profile 隔离，最多保留 64 份非空成功目录，只复用模型元数据。授权文件或密钥文件版本变化、缺失、切号、断开及异常时不复用；查询期间版本变化不写入。普通 GET models 强制刷新。模型生成与订阅鉴权保持原路径。
+
 以下均只接受 Gateway Bearer；浏览器 Cookie 无效。profile 只取 Gateway 当前 persona 的 `profile_id`，不接受客户端指定 profile。HTTP 不提供令牌导入或读取；连接状态和模型列表均 `Cache-Control: no-store`。
 
 **默认WS全量传输**：所有GPT聊天窗口及主动唤醒统一使用WS，无需配置profile/session名单，也无需为此关闭主动唤醒；旧名单变量不再读取。仅在明确配置HTTP手动回退时使用旧传输，配置唯一维护在[ENV_VARS](../ENV_VARS.md#GPT-订阅聊天gateway可选)。Gateway从存活准入行和未删除conversation_sessions JOIN取得session/persona/is_wake，不能用模型请求自报的身份；is_wake不再决定传输方式，同一窗口的前台与唤醒请求复用相同worker身份。外部responses契约不增加transport、session或凭据字段，Brain与浏览器的SSE保持原样。

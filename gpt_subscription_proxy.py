@@ -39,6 +39,8 @@ async def forward_gpt_subscription(request):
     operation = request.url.path.rsplit("/", 1)[-1]
     url = urlunsplit((admin.scheme, admin.netloc,
         path[:-len("/api/config")] + f"/api/gpt-subscription/{operation}", "", ""))
+    if operation == "models" and request.query_params.get("purpose") == "chat":
+        url += "?purpose=chat"
     body = bytearray()
     if request.method == "POST":
         limit = MAX_BODY_BYTES if operation == "responses" else 512 * 1024 if operation == 'chat-requests' else 4096

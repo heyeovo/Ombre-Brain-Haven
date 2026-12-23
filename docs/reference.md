@@ -35,7 +35,7 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | 文件 | 职责 |
 |------|------|
 | `outlook_store.py` | 个人 Outlook 设备码授权、串行刷新、Graph 日历/To Do、言之资源缓存和短码映射；独立 `state_dir/outlook.sqlite` |
-| `gpt_subscription.py` | Gateway 的 GPT 订阅文字、多轮多图与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
+| `gpt_subscription.py` | Gateway 的 GPT 订阅文字、公开思考摘要、多轮多图与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
 | `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、稳定会话标识、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |
 | `gpt_subscription_proxy.py` | Brain 的 GPT 对外入口：认证后通过既有内部地址转发至独立 Gateway，保留流式/取消语义；不持有授权或创建第二个 GPT 服务 |
 | `gpt_chat_requests.py` | GPT 聊天请求的持久准入登记、同窗并发互斥与重启后防重复执行；只存摘要/状态，不存正文。GPT 用户发送重置长沉默与后台消费唤醒机会均同登记事务提交。 |
@@ -241,6 +241,7 @@ POST /api/gpt-subscription/cancel        # {request_id} → {ok,cancel_requested
 Dashboard 使用的 SSE 数据带同名 `type` 和客户端 `request_id`。
 
 - `delta`：`text` 增量。
+- `thinking`：仅请求 `reasoning.summary:"auto"` 时，WS 和 HTTP 只取 `response.reasoning_summary_text.delta` 的公开摘要，按项和分段以双换行分隔，作为独立的 `text` 增量。每次响应最多转发 131072 个 UTF-16 码元，超出部分舍弃，正文继续。无增量则没有此事件。摘要不写入审计，不从完成事件重放。
 - `tool_continuation` 包含已完成响应中续接所需的模型输出，只传服务端内网。Dashboard 确认收到该段完成终态后才执行。审计仅记录是否有续接，原始参数、输出及推理项不写入审计。
 - `completed`：仅在官方 `response.completed` 之后；可有 `responseId`、`requestId`（官方 HTTP 请求标识，与客户端 request_id 区分），`usage` 为实际数字字段 `input_tokens/output_tokens/total_tokens/cached_tokens/reasoning_tokens`，缺失为 null。它不是订阅剩余额度；`limits:null` 不代表 0 或无限。
 - `completed.quotaEvidence`：本次正常 Responses 响应的被动额度证据，`{status:"observed"|"unavailable",snapshots:[]}`；只提取 `x-codex-…-primary/secondary-used-percent/window-minutes/reset-at` 和 `codex.rate_limits` 流事件，排除 API RPM/TPM。每个快照有 `source:"response_headers"|"stream_event"`、`observed_at`、`limit_id`、`scope:"unverified"`、`primary/secondary`（可为 null）；窗口字段为 `used_percent`（0–100 的有限数）、`window_minutes`、`resets_at`（Unix 秒），周期/时间缺失或无效保留 null，不推定 5h/周或恢复。头和流快照分开保留，流内同桶只留最新一条，每来源最多 16 桶，不跨观测补字段。无有效额度时为 unavailable，不等于 0%。不读取/转发原始 headers、Cookie、凭据、正文或任意事件字段，不新增模型请求；helper 和 Python stream 复用完成事件透传，Dashboard 当前忽略此字段。成功完成事件中的候选证据经 Python 字段白名单校验后，以 `quota_evidence` 写入现有 `gpt_chat_requests.audit_json`，沿用 profile/request 隔离与审计删除规则，不新增表。仅保存来源、有效观测时间、桶标识及两个窗口的数字，scope 始终为 unverified；每来源最多 16 桶，同来源同桶整条替换、不跨快照或跨请求补值。无有效候选时记录 unavailable；旧 helper 未带字段则不补记录，错误/取消不生成成功额度证据。不能假定每轮都有数字，也不能由缺失推定 0%、无限或额度恢复。该证据尚不能作为账号总额度、应用限额、模型额度或可用性判定；SIWC 真实返回及与同账号官方页的对应关系仍需验收。公开连接状态继续 `limits:null`。
@@ -638,4 +639,4 @@ grep -oE "@mcp\.custom_route\(\"[^\"]*\"" server.py
 
 ### GPT 模型能力与力度
 
-订阅模型目录只透传有效的正整数 `context_window/max_output_tokens` 为 `contextWindow/maxOutputTokens`，以及上游声明的支持力度/默认力度；缺失不推断或补固定容量。会话 `gpt_subscription_overrides` 接受独立的 `model/effort`，继续使用现有按 profile/session 隔离的 JSON 持久层，不新增表结构。`reasoning` 请求仅允许有效的 `effort` 并原样纳入真实请求与审计 body hash。审计兼容旧 null 模型容量和新目录容量，应用预算允许未知 null。
+订阅模型目录只透传有效的正整数 `context_window/max_output_tokens` 为 `contextWindow/maxOutputTokens`，以及上游声明的支持力度/默认力度；缺失不推断或补固定容量。会话 `gpt_subscription_overrides` 接受独立的 `model/effort`，继续使用现有按 profile/session 隔离的 JSON 持久层，不新增表结构。`reasoning` 请求允许有效的 `effort` 和/或 `summary:"auto"` 并原样纳入真实请求与审计 body hash。审计兼容旧 null 模型容量和新目录容量，应用预算允许未知 null。

@@ -3,6 +3,30 @@ import { createHash } from "node:crypto";
 import { apiError, ChatGPTError, isObject } from "./errors.js";
 import type { GptCacheEvidence, GptQuotaSnapshot, GptQuotaWindow, StreamResponseOptions } from "./types.js";
 
+// Per response, including each tool step. Ignore raw reasoning and repeated done/completed snapshots.
+export function summaryStream(options: StreamResponseOptions) {
+  let previousPart: string | undefined;
+  let lastSequence = -1;
+  let remaining = 128 * 1024;
+  return (event: Record<string, unknown>) => {
+    if (options.reasoning?.summary !== "auto" || !options.onThinking || !remaining ||
+        event.type !== "response.reasoning_summary_text.delta" || typeof event.delta !== "string" || !event.delta) return;
+    const seq = event.sequence_number;
+    if (typeof seq === "number" && Number.isSafeInteger(seq)) {
+      if (seq <= lastSequence) return;
+      lastSequence = seq;
+    }
+    const part = JSON.stringify([event.item_id ?? event.output_index ?? 0, event.summary_index ?? 0]);
+    const prefix = previousPart !== undefined && previousPart !== part ? "\n\n" : "";
+    previousPart = part;
+    const text = (prefix + event.delta).slice(0, remaining);
+    remaining -= text.length;
+    // Don't split an astral character at the display limit.
+    const safe = remaining === 0 ? text.replace(/[\uD800-\uDBFF]$/, "") : text;
+    if (safe.length > prefix.length) options.onThinking(safe);
+  };
+}
+
 export function cacheEvidence(response: unknown): GptCacheEvidence {
   const value = isObject(response) ? response : {};
   const integer = (n: unknown): number | null => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
@@ -177,6 +201,7 @@ export async function streamResponse(
       throw new ChatGPTError("invalid_stream", "ChatGPT did not return the expected response stream.", true, response.status);
     }
 
+    const summary = summaryStream(options);
     let completed = false;
     let text = "";
     for await (const streamed of result.data) {
@@ -184,6 +209,7 @@ export async function streamResponse(
       // The public SDK union does not declare Codex's optional extension event.
       const event: unknown = streamed;
       if (!isObject(event)) continue;
+      summary(event);
       if (event.type === "codex.rate_limits") {
         const snapshot = quotaEvent(event);
         // Latest event per bucket, without combining different observations.

@@ -26,14 +26,41 @@ function fixture(respond=(socket)=>finish(socket)) {
     const socket=new Socket(respond);sockets.push(socket);return socket;
   }});
   const deltas=[], requests=[], receipts=[], completed=[];
-  const options=(input=[{role:'user',content:'original'}])=>{
-    const body={model:'gpt-test',input,instructions:'fixed',store:false,stream:true};
+  const options=(input=[{role:'user',content:'original'}], settings={})=>{
+    const body={model:'gpt-test',input,instructions:'fixed',store:false,stream:true,...settings};
     return {...body,windowScope:'a'.repeat(64),expectedProfileId:'account-a',expectedRequestHash:hash(body),onRequest:async value=>requests.push(value),
       onReceipt:value=>receipts.push(value),onDelta:value=>deltas.push(value),onCompleted:value=>completed.push(value)};
   };
   return {transport,sockets,headers,options,deltas,requests,receipts,completed};
 }
 const signal=()=>new AbortController().signal;
+test('only requested public summary deltas are streamed once, apart from text and tool replay',async()=>{
+  const reasoning={effort:'medium',summary:'auto'};
+  const items=[{type:'reasoning',id:'rs',encrypted_content:'private',summary:[{type:'summary_text',text:'first'}]},
+    {type:'function_call',call_id:'call_a',name:'check',arguments:'{}'}];
+  const f=fixture(socket=>{
+    socket.event({type:'response.created',response:{id:'resp_test'}});
+    const part={type:'response.reasoning_summary_text.delta',item_id:'rs',summary_index:0,delta:'first',sequence_number:2};
+    socket.event({...part,type:'response.reasoning_text.delta',delta:'private'});
+    socket.event(part);
+    socket.event(part);
+    socket.event({...part,sequence_number:3,delta:'!'});
+    socket.event({...part,sequence_number:4,summary_index:1,delta:'next'});
+    socket.event({...part,sequence_number:5,item_id:'rs2',delta:'more'});
+    socket.event({...part,type:'response.reasoning_summary_text.done',text:'first!'});
+    finish(socket,'resp_test',items);
+  });
+  const summaries=[], replay=[];
+  const callbacks={onThinking:text=>summaries.push(text),onToolContinuation:value=>replay.push(value)};
+  const options=f.options(undefined,{reasoning});
+  assert.deepEqual(await f.transport.stream('token',{...options,...callbacks},signal()),{text:'answer'});
+  assert.deepEqual(f.sockets[0].sent[0].reasoning,reasoning);
+  assert.deepEqual(replay,[items]);
+  await f.transport.stream('token',{...f.options(),...callbacks},signal());
+  assert.deepEqual(summaries,['first','!','\n\nnext','\n\nmore']);
+  f.transport.close();
+});
+
 test('successive full inputs reuse one authenticated socket, with distinct wire audit',async()=>{
   const f=fixture();
   await f.transport.stream('token',f.options(),signal());

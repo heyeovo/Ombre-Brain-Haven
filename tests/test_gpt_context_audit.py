@@ -279,7 +279,7 @@ class GPTContextAudit(unittest.TestCase):
 
 
 class GPTAuditPipe(unittest.IsolatedAsyncioTestCase):
-    async def run_pipe(self, record, events=None):
+    async def run_pipe(self, record, events=None, request=None):
         service = GPTSubscriptionService('.', key_file='dummy', node='node')
         service._running[('p', 'r')] = None
         process = SimpleNamespace(stdin=SimpleNamespace(write=Mock(), drain=AsyncMock()))
@@ -288,8 +288,20 @@ class GPTAuditPipe(unittest.IsolatedAsyncioTestCase):
         service._read = AsyncMock(side_effect=events or [{'type': 'request', 'body_hash': 'a' * 64},
                                               {'type': 'receipt', 'requestId': 'req'},
                                               {'type': 'completed', 'usage': None}])
-        events = [event async for event in service.stream('p', 'r', {}, audit={'body_hash': 'a' * 64, 'record': record})]
+        events = [event async for event in service.stream('p', 'r', request or {}, audit={'body_hash': 'a' * 64, 'record': record})]
         return process, events
+
+    async def test_summary_requires_receipt_and_stays_out_of_audit(self):
+        stages = []
+        summary = {'type': 'thinking', 'text': 'summary', 'extra': 'ignored'}
+        request = {'reasoning': {'summary': 'auto'}}
+        _, events = await self.run_pipe(stages.append, [summary], request)
+        self.assertEqual(events[-1]['error']['code'], 'audit_sequence_invalid')
+        _, events = await self.run_pipe(stages.append, [
+            {'type': 'request', 'body_hash': 'a' * 64}, {'type': 'receipt'}, summary, {'type': 'completed'}
+        ], request)
+        self.assertEqual(events[-2], {'type': 'thinking', 'text': 'summary', 'request_id': 'r'})
+        self.assertEqual([item['type'] for item in stages], ['request', 'receipt', 'completed'])
 
     async def test_private_ack_only_after_durable_write_and_terminal_record(self):
         stages = []

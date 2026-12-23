@@ -1,7 +1,7 @@
 // Connection-local, full-input transport. No retry, history retention or OAuth storage.
 import { createHash, randomUUID } from 'node:crypto';
 import { apiError, ChatGPTError } from './vendor/dist/errors.js';
-import { cacheEvidence, quotaEvent } from './vendor/dist/responses.js';
+import { cacheEvidence, quotaEvent, summaryStream } from './vendor/dist/responses.js';
 
 const canonical = value => Array.isArray(value) ? `[${value.map(canonical).join(',')}]`
   : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`
@@ -120,6 +120,7 @@ export class FullInputWebSocket {
       if (!socket || socket.readyState !== 1) throw fail('transport_interrupted', 'GPT 连接在发送前关闭。');
       return await new Promise((resolve, reject) => {
         let text = '', responseId, settled = false;
+        const summary = summaryStream(options);
         const quotas = new Map();
         const cleanup = () => { signal.removeEventListener('abort', aborted); this.active = null; };
         const finish = (error, value) => {
@@ -143,9 +144,11 @@ export class FullInputWebSocket {
             responseId = id;
             options.onReceipt?.({});
           }
-          if (event.type === 'response.output_text.delta' || event.type === 'response.completed') {
+          if (event.type === 'response.output_text.delta' || event.type === 'response.completed' ||
+              event.type === 'response.reasoning_summary_text.delta') {
             if (!responseId) throw fail('invalid_stream', 'GPT 缺少响应开始回执。');
           }
+          summary(event);
           if (event.type === 'response.output_text.delta') {
             if (typeof event.delta !== 'string') throw fail('invalid_stream', 'GPT 文字事件无效。');
             text += event.delta;

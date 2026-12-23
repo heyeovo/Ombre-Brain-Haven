@@ -92,6 +92,7 @@ async function run(command, context) {
           }),
           onReceipt: (value) => send({ type: 'receipt', ...value }),
         } : {}),
+        onThinking: (text) => send({ type: 'thinking', text }),
         onDelta: (text) => send({ type: 'delta', text }), onCompleted: (value) => { metadata = value; } });
       send({ type: 'completed', ...metadata });
     } else throw new ChatGPTError('invalid_request', '不支持的授权操作。');

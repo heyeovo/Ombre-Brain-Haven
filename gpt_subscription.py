@@ -53,7 +53,10 @@ def validate_request(body: object) -> dict:
         raise GPTSubscriptionError("invalid_request", "GPT 请求包含不受支持的字段。", 400)
     if "reasoning" in body:
         reasoning = body["reasoning"]
-        if (not isinstance(reasoning, dict) or set(reasoning) != {"effort"} or not isinstance(reasoning["effort"], str)
+        if (not isinstance(reasoning, dict) or not reasoning or set(reasoning) - {"effort", "summary"}
+                or reasoning.get("summary", "auto") != "auto"):
+            raise GPTSubscriptionError("invalid_request", "GPT reasoning 选项无效。", 400)
+        if "effort" in reasoning and (not isinstance(reasoning["effort"], str)
                 or reasoning["effort"] not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}):
             raise GPTSubscriptionError("invalid_request", "GPT reasoning effort 无效。", 400)
     request_id = body.get("request_id")
@@ -246,7 +249,7 @@ class GPTSubscriptionService:
         try:
             line = await asyncio.wait_for(process.stdout.readline(), timeout=300)
             event = json.loads(line)
-            if not isinstance(event, dict) or event.get("type") not in {"result", "delta", "request", "receipt", "tool_continuation", *TERMINAL}:
+            if not isinstance(event, dict) or event.get("type") not in {"result", "delta", "thinking", "request", "receipt", "tool_continuation", *TERMINAL}:
                 raise ValueError()
             if event["type"] == "error":
                 event["error"] = public_error(event["error"])
@@ -359,11 +362,15 @@ class GPTSubscriptionService:
                     raise GPTSubscriptionError('request_mismatch', 'GPT 工作进程响应标识不匹配。')
                 if worker and event['type'] == 'request' and 'transportEvidence' not in event:
                     raise GPTSubscriptionError('audit_mismatch', 'GPT WebSocket 请求缺少载荷审计。')
-                if event["type"] not in {"delta", "request", "receipt", "tool_continuation", *TERMINAL}:
+                if event["type"] not in {"delta", "thinking", "request", "receipt", "tool_continuation", *TERMINAL}:
                     raise GPTSubscriptionError("transport_error", "GPT 回复事件无效。")
                 if audit and ((event['type'] == 'receipt' and not audit_started) or
-                              (event['type'] in {'delta', 'completed', 'tool_continuation'} and not audit_receipt)):
+                              (event['type'] in {'delta', 'thinking', 'completed', 'tool_continuation'} and not audit_receipt)):
                     raise GPTSubscriptionError('audit_sequence_invalid', 'GPT 请求缺少发送或上游回执证据。')
+                if event['type'] == 'thinking':
+                    if request.get('reasoning', {}).get('summary') != 'auto' or not isinstance(event.get('text'), str):
+                        raise GPTSubscriptionError("transport_error", "GPT 摘要事件无效。")
+                    event = {"type": "thinking", "text": event["text"]}
                 if event['type'] in {'request', 'receipt'}:
                     if not audit:
                         raise GPTSubscriptionError('audit_unexpected', 'GPT 审计状态不匹配。')

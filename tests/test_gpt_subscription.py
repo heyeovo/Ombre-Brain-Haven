@@ -42,6 +42,14 @@ class GPTSubscriptionContractTest(unittest.IsolatedAsyncioTestCase):
     def body(self, **changes):
         return {"request_id": "req-1", "model": "test-model", "input": [{"role": "user", "content": "text"}], **changes}
 
+    def test_reasoning_options(self):
+        for value in ({"effort": "medium"}, {"summary": "auto"}, {"effort": "high", "summary": "auto"}):
+            self.assertEqual(validate_request(self.body(reasoning=value))["reasoning"], value)
+        for value in ({}, None, {"summary": "detailed"}, {"summary": None}, {"summary": "auto", "extra": True},
+                      {"effort": [], "summary": "auto"}, {"effort": "bad"}):
+            with self.assertRaises(GPTSubscriptionError):
+                validate_request(self.body(reasoning=value))
+
     async def test_only_internal_chat_hint_requests_cached_metadata(self):
         service = SimpleNamespace(model_catalog=AsyncMock(return_value={"ok": True, "models": []}))
         handler = gateway(service)

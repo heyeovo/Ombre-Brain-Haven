@@ -4460,11 +4460,15 @@ class GatewayStateStore:
                    mode, mcp_overrides, recall_mode, daily_review_enabled, daily_review_snapshot_json,
                    daily_review_snapshot_initialized, handoff_snapshot_json,
                    frozen_persona_append, frozen_persona_append_initialized,
-                   cc_seen_round_id, state_version, pinned_at, deleted_at, updated_at
+                   cc_seen_round_id, state_version, pinned_at, deleted_at, updated_at,
+                   (SELECT last_error FROM agent_wake_schedules
+                    WHERE profile_id = conversation_sessions.profile_id
+                      AND session_id = conversation_sessions.session_id
+                      AND lane_id = ? AND wake_enabled = 1 AND consecutive_failures > 0) AS wake_error
             FROM conversation_sessions
             WHERE profile_id = ? AND session_id = ?
             """,
-            (safe_profile_id, safe_session_id),
+            (GPT_WAKE_LANE, safe_profile_id, safe_session_id),
         ).fetchone()
         conn.close()
         if row is None:
@@ -4475,7 +4479,11 @@ class GatewayStateStore:
         mode = str(row["mode"] or "chat")
         if mode not in {"chat", "work"}:
             mode = "chat"
+        # Session polling must never expose raw runner errors.
+        wake_error = str(row["wake_error"] or "").lower()
+        quota = "sharing limit has been reached" in wake_error or "subscription_sharing_usage_limit_exceeded" in wake_error
         return {
+            **({"gpt_wake_failure": "quota" if quota else "failed"} if wake_error else {}),
             "profile_id": str(row["profile_id"]),
             "session_id": str(row["session_id"]),
             "persona_id": str(row["persona_id"] or "ombre"),

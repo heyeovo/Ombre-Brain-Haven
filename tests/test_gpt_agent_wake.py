@@ -197,7 +197,16 @@ def test_gpt_failure_pauses_future_opportunities(window, kind):
     begin(store, run, NOW)
     assert receipt(gateway, run["wake_id"], wake_version=version)["ok"]
     with patch("agent_wake_store._utc_now", return_value=NOW):
-        finish(store, run, "failed", gpt_failure_kind=kind)
+        error = "A ChatGPT sharing limit has been reached. sentinel" if kind == "pro_limit" else "auth sentinel"
+        finish(store, run, "failed", gpt_failure_kind=kind, error=error)
+    state = gateway.get_conversation_session_state(profile_id="default", session_id=SCOPE["session_id"])
+    assert state["gpt_wake_failure"] == ("quota" if kind == "pro_limit" else "failed")
+    assert "sentinel" not in str(state)
+    other = gateway.patch_conversation_session_state(
+        profile_id="other", session_id=SCOPE["session_id"], persona_id="ombre",
+        updates={"local_engine_preference": GPT_WAKE_LANE},
+    )
+    assert "gpt_wake_failure" not in other
     receipt(gateway, run["wake_id"], action="finish")
     assert not claim(store, NOW + timedelta(minutes=59))
     later = claim(store, NOW + timedelta(hours=1))
@@ -206,6 +215,8 @@ def test_gpt_failure_pauses_future_opportunities(window, kind):
     else:
         assert not later
         assert receipt(gateway, "next-user", at=NOW + timedelta(hours=1))["ok"]
+        assert "gpt_wake_failure" not in gateway.get_conversation_session_state(
+            profile_id="default", session_id=SCOPE["session_id"])
         assert claim(store, NOW + timedelta(hours=1))["cause"] == "random_wake_second"
 
 

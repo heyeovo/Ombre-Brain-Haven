@@ -54,8 +54,8 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | `agent_wake_scheduler.py` | CC 和 GPT 主动唤醒的 30 秒持久调度桥：领取 Haven due schedule，以独立 Bearer callback 调用 Dashboard 后台 runner，并把完成、deferred、失败与重试状态写回 wake run |
 | `bark_notifications.py` | profile 级 Bark 私密配置、持久 notification outbox 与独立发送 worker；按已保存 `display_segments` 顺序推送；`delivery=quiet` 所有段 passive，loud / 缺省 / 非法值首段 active、后续 passive，支持幂等、lease、失败重试、重启恢复、deep link、正文隐藏和 AES-128-CBC 加密 |
 | `prompt_store.py` | 四类产品 Prompt 覆盖持久化：按 profile 保存 `analyze`、`merge`、`daily_review`、`weekly_journey` 用户版本、revision 与更新时间；代码默认仍是系统真源 |
-| `automation_store.py` | 通用自动化 SQLite 控制面：持久 schedule、逐任务 API/Pro 选择、实际 execution、run、candidate，兼容旧库重复迁移；候选 revision CAS、批准冻结、执行状态和任务 lease 与普通记忆桶隔离 |
-| `automation_model_runner.py` | 仅为 `daily_review` / `weekly_journey` 按 Haven 持久选择调用既有 API client 或 Dashboard Claude Pro runner；Pro 入口缺失、额度/登录/网络失败均原样失败，不自动 fallback |
+| `automation_store.py` | 通用自动化 SQLite 控制面：持久 schedule、逐任务执行方式和模型选择、实际 execution、run、candidate，兼容旧库重复迁移；候选 revision CAS、批准冻结、执行状态和任务 lease 与普通记忆桶隔离 |
+| `automation_model_runner.py` | `daily_review` / `weekly_journey` 可用既有 API 或 Dashboard Claude Pro runner。日回顾（含手动切片共用的路由）也可选 `gpt_subscription`，通过现有 Gateway responses 接口发独立纯文本请求，使用模型默认推理力度，只接受完整结果，不带工具或聊天窗口，不自动换线 |
 | `automation_scheduler.py` | 日回顾与 weekly journey 的香港时区分钟级调度规则：固定 04:00 日界线、下次运行计算、连续轨迹截止游标和可编辑时间校验 |
 | `automation_executor.py` | 人工批准候选的白名单执行器；当前只注册 `weekly_journey`，负责冲突校验、批准稿 hash、派生 operation ID、重复确认回放、两步切换恢复及确认完成时原子推进轨迹游标 |
 | `journey_weekly_engine.py` | 每周触发的 journey 只读输入聚合与严格三类候选生成；从已确认截止日下一天连续读取到最近完整 OB 日，积压单次最多 31 天，读取开放阶段、日回顾、新桶/独立 feel/旧桶 feel 年轮并排除旧日印象/关系天气 feel |
@@ -70,7 +70,7 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | `repair_raw_archive_thinking.py` | 历史档案正文/thinking 一次性幂等修复；默认 dry-run，只更新正文或 thinking 确有差异的消息；`--apply` 使用整批事务从 Haven 私密归档回填并重建正文哈希/FTS，异常时整批回滚 |
 | `recall_policy.py` | 召回策略（none/explicit/contextual 必要性、vague 闸、相对日期、分词整词判断） |
 | `reflection_engine.py` | 反思/日印象引擎 |
-| `daily_review_engine.py` | 默认每日 04:30 按协作者生成第一人称日回顾；D 日材料固定为 D 日 04:00–D+1 日 04:00，安全字符预算内直接使用全部可见正文，超预算才按工作窗口压缩较早轮次并保留每窗最近原文；连续性参考仍为 D-2、D-1 两条日回顾，可由逐任务 router 选择 API 或 Pro，结果不进记忆桶 |
+| `daily_review_engine.py` | 默认每日 04:30 按协作者生成第一人称日回顾；D 日材料固定为 D 日 04:00–D+1 日 04:00，安全字符预算内直接使用全部可见正文，超预算才按工作窗口压缩较早轮次并保留每窗最近原文；连续性参考仍为 D-2、D-1 两条日回顾，可由逐任务 router 选择 API、Pro 或 GPT 订阅，结果不进记忆桶 |
 | `persona_engine.py` / `portrait_engine.py` | 用户画像（persona 状态 + 画像生成） |
 | `memory_*.py` | 记忆分层：layers/nodes/edges/metadata/moments/diffusion/relevance/write_gate |
 | `device_event_store.py` | 手机 App 原始事件 SQLite（14 天保留、event_id 去重）、纯函数会话推导与单行 digest；MCP `device_activity` 查询（「现在」一行 + 相邻同 App 碎段合并后最多 8 段明细 + 凌晨 4 点日界线的今日合计） |
@@ -403,7 +403,7 @@ PATCH /api/journeys/{bucket_id}          # 认证人工纠错；校验唯一 ope
 ```
 GET  /api/automations/status?task_type=weekly_journey|daily_review
 PATCH /api/automations/schedule                    # 持久调整 weekly journey 启停/星期/时分/协作者/已梳理截止日
-PATCH /api/automations/execution                   # 分别保存 daily_review / weekly_journey 的 API/Pro 与 Pro 模型
+PATCH /api/automations/execution                   # 日回顾与周轨迹分别保存 API/Pro，日回顾还可选 gpt_subscription 与对应模型
 POST /api/automations/weekly-journey/run       # 手动生成 pending 候选；不写 journey
 GET  /api/automations/candidates?task_type=weekly_journey&status=pending
 GET  /api/automations/candidates/{candidate_id}
@@ -579,7 +579,7 @@ GPT 会话选择扩展为 `local_engine_preference="gpt_subscription"`，模型�
 
 自动聊天切片同样使用 `gateway_state.db`，但不进入任何 bucket 表：`conversation_slice_batches` 保存包含合法 0 切片结果的不可变版本批次，`conversation_slices` 保存同一 session/chat day 内连续且不重叠的永久 message ID 范围，`conversation_slice_tasks` 保存任务幂等状态、消息/token/调用预估和运行时间，`conversation_slice_revisions` 用 `BEGIN IMMEDIATE` + expected revision 分配人工重切序号，`conversation_slice_embeddings` 只预留独立 slice embedding 元数据。source hash 使用固定顺序 JSON，仅包含永久 message ID、角色、最终可见正文及已绑定附件 ID/SHA-256；不含 thinking、工具日志、重试或更新时间。批次完整校验后才在单事务替换上一 active；失败保持旧 active。source hash 改变会令旧切片 `source_changed` 并退出 active 读取；排队后 source 改变的任务不会调用模型，会失败并为新快照创建恢复任务。窗口软删除只动态停止切片资格，数据保留；永久删除在同一 profile/session 事务内清理批次、切片、任务、revision 和 embedding。
 
-正式日回顾的定时与手动入口直接调用 `DailyReviewEngine.generate()`，不经过切片联合 JSON。`ConversationSliceEngine.generate_daily_bundle()` 作为未完成能力保留，但不接入正式日界任务；从原文态退出仍只排 `raw_exit`，切片失败仍可排 `slice_recovery`，后台暂不自动消费这两类队列，只有 `/api/conversation-slices` 的人工任务控制会显式运行。历史任务先返回消息数、估算输入 token、预计调用次数及签名，确认签名后只创建 queued 任务，首批最多 14 个真实聊天日。当前仍没有切片关键词/向量召回、召回透镜线路或正式 Context 注入。
+`PATCH /api/automations/execution` 的 daily_review 增加 gpt_subscription，model 必填，沿用 automation_schedules 的 execution_engine / execution_model。weekly_journey 仍仅支持 api / pro。正式日回顾的定时与手动入口直接调用 `DailyReviewEngine.generate()`，不经过切片联合 JSON。`ConversationSliceEngine.generate_daily_bundle()` 作为未完成能力保留，但不接入正式日界任务；从原文态退出仍只排 `raw_exit`，切片失败仍可排 `slice_recovery`，后台暂不自动消费这两类队列，只有 `/api/conversation-slices` 的人工任务控制会显式运行。历史任务先返回消息数、估算输入 token、预计调用次数及签名，确认签名后只创建 queued 任务，首批最多 14 个真实聊天日。当前仍没有切片关键词/向量召回、召回透镜线路或正式 Context 注入。
 
 CC 与 GPT 按 profile、窗口和线路持久化唤醒配置。总开关 `wake_enabled` 默认开，关闭时清空 `due_at` 并使旧领取失效，保留分项设置和闹钟。恢复时按当前各时钟排期，过期闹钟可立即触发。`wake_mcp_enabled` 默认 CC 开、GPT 关。两端的 `long_silence_enabled` 和 `random_wake_enabled` 都默认关。长沉默以标记 `arm_long_silence` 的成功前台回复为锚点，两个时长支持正小数小时。随机每天北京时间抽两次，CC 成功保存消费机会，GPT 在请求登记时消费。
 

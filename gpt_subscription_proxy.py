@@ -21,6 +21,18 @@ def failure(code, status, retryable=False):
     }}, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+def gateway_operation_url(operation: str) -> str:
+    # Derive only from the trusted existing admin endpoint, never caller input.
+    admin = urlsplit(os.environ.get("OMBRE_GATEWAY_ADMIN_URL", "").strip())
+    path = admin.path.rstrip("/")
+    if (admin.scheme not in {"http", "https"} or not admin.hostname
+            or admin.username or admin.password or admin.query or admin.fragment
+            or not path.endswith("/api/config")):
+        return ""
+    return urlunsplit((admin.scheme, admin.netloc,
+        path[:-len("/api/config")] + f"/api/gpt-subscription/{operation}", "", ""))
+
+
 async def forward_gpt_subscription(request):
     token = os.environ.get("OMBRE_GATEWAY_TOKEN", "").strip()
     if not token:
@@ -29,16 +41,10 @@ async def forward_gpt_subscription(request):
     if not hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode()):
         return failure("unauthorized", 401)
 
-    # Derive only from the trusted existing admin endpoint, never caller input.
-    admin = urlsplit(os.environ.get("OMBRE_GATEWAY_ADMIN_URL", "").strip())
-    path = admin.path.rstrip("/")
-    if (admin.scheme not in {"http", "https"} or not admin.hostname
-            or admin.username or admin.password or admin.query or admin.fragment
-            or not path.endswith("/api/config")):
-        return failure("gateway_not_configured", 503)
     operation = request.url.path.rsplit("/", 1)[-1]
-    url = urlunsplit((admin.scheme, admin.netloc,
-        path[:-len("/api/config")] + f"/api/gpt-subscription/{operation}", "", ""))
+    url = gateway_operation_url(operation)
+    if not url:
+        return failure("gateway_not_configured", 503)
     if operation == "models" and request.query_params.get("purpose") == "chat":
         url += "?purpose=chat"
     body = bytearray()

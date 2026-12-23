@@ -131,7 +131,7 @@ Daily Reflection 可根据当天聊天、已有 auto-memory 产物和近期记�
 
 #### 每周关系轨迹候选
 
-Haven 的通用自动化底座以 `state/automations.sqlite` 持久保存日回顾与 `weekly_journey` 的启停、时分、下次运行、运行错误、任务 lease，以及两项任务各自的 API/Claude Pro 选择和实际 execution 记录。香港时区的“OB 日”固定为 04:00–次日 04:00，默认 04:30 生成并归到开始日；weekly journey 默认周一 05:00 触发，但星期只决定频率，不切断内容范围。Dashboard「自动化与状态」可调整两类任务的生成时间与执行方式，weekly journey 还可调整星期、协作者和首次“已梳理至”日期。
+Haven 的通用自动化底座以 `state/automations.sqlite` 持久保存日回顾与 `weekly_journey` 的启停、时分、下次运行、运行错误、任务 lease，以及两项任务各自的执行方式和实际 execution 记录。日回顾和手动对话切片共用 API、Claude Pro 或 GPT 订阅选择。GPT 使用当前共享账号和所选模型，消耗共享额度，失败不切换提供方。每周轨迹仅支持 API 和 Claude Pro。香港时区的“OB 日”固定为 04:00–次日 04:00，默认 04:30 生成并归到开始日；weekly journey 默认周一 05:00 触发，但星期只决定频率，不切断内容范围。Dashboard「自动化与状态」可调整两类任务的生成时间与执行方式，weekly journey 还可调整星期、协作者和首次“已梳理至”日期。
 
 API 路线继续使用 Haven 已有的日回顾模型连接。Claude Pro 路线由 Haven 调度后调用 Dashboard 的受限内部 runner：只接受 `daily_review` / `weekly_journey`、固定 Sonnet/Opus ID、无工具、单并发、一次性 Agent SDK session，OAuth 凭据仍只存在 Dashboard `/home/cc/.claude`。Haven 只保存引擎/模型选择与非秘密运行结果；任何 Pro 额度、OAuth、网络或输出校验失败都会停止并显示，必须由用户人工换线后重试，不做自动 fallback。启用前按 [`ENV_VARS.md`](ENV_VARS.md) 在两端配置 runner URL/共享 token。
 

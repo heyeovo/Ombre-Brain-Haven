@@ -141,7 +141,8 @@ class GPTSubscriptionContractTest(unittest.IsolatedAsyncioTestCase):
         continued = [message, group, {"type": "function_call_output", "call_id": "call", "output": "output"}]
         self.assertEqual(validate_request(self.body(input=continued, step=1, tools=tools,
                          include=["reasoning.encrypted_content"]))["input"], continued)
-        for messages in ([group, group, group], [{**message, "content": [text] + [picture] * 5}],
+        self.assertEqual(validate_request(self.body(input=[group] * 8))["input"], [group] * 8)
+        for messages in ([group] * 9, [{**message, "content": [text] + [picture] * 5}],
                          [message, {"role": "user", "content": "x" * 4194304}],
                          [{**message, "role": "assistant"}],
                          [{**message, "content": [message["content"][0], {**picture, "image_url": "https://example.test/image"}]}]):

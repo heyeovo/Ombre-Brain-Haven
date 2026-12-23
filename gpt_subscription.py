@@ -19,7 +19,7 @@ from typing import AsyncIterator
 
 HELPER = Path(__file__).resolve().parent / "integrations" / "gpt_subscription" / "helper.mjs"
 MAX_TEXT_BYTES = 4 * 1024 * 1024
-MAX_BODY_BYTES = 16 * 1024 * 1024
+MAX_BODY_BYTES = 64 * 1024 * 1024
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
 TERMINAL = {"completed", "error"}
 REAUTH_CODES = {

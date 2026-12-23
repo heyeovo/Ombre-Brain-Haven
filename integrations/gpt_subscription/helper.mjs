@@ -38,7 +38,7 @@ lines.on('line', (line) => {
   let command;
   try {
     const bytes = Buffer.byteLength(line);
-    if (bytes > 16 * 1024 * 1024) throw new Error();
+    if (bytes > 64 * 1024 * 1024) throw new Error();
     command = JSON.parse(line);
     if (bytes > 4 * 1024 * 1024 && !(command?.op === 'stream' && Array.isArray(command.request?.input)
         && command.request.input.some(item => item?.role === 'user' && Array.isArray(item.content)))) throw new Error();

@@ -49,7 +49,7 @@ async def forward_gpt_subscription(request):
         url += "?purpose=chat"
     body = bytearray()
     if request.method == "POST":
-        limit = MAX_BODY_BYTES if operation == "responses" else 512 * 1024 if operation == 'chat-requests' else 4096
+        limit = MAX_BODY_BYTES if operation == "responses" else 1024 * 1024 if operation == 'work' else 512 * 1024 if operation == 'chat-requests' else 4096
         async for chunk in request.stream():
             body.extend(chunk)
             if len(body) > limit:
@@ -131,4 +131,5 @@ def mount_gpt_subscription_proxy(app):
         Route("/gateway/api/gpt-subscription/responses", forward_gpt_subscription, methods=["POST"]),
         Route("/gateway/api/gpt-subscription/cancel", forward_gpt_subscription, methods=["POST"]),
         Route("/gateway/api/gpt-subscription/chat-requests", forward_gpt_subscription, methods=["POST"]),
+        Route("/gateway/api/gpt-subscription/work", forward_gpt_subscription, methods=["POST"]),
     ])

@@ -1,0 +1,39 @@
+# Reviewable ADDITION to the actual deployment, not a replacement for production Compose.
+# Gateway must join this private control network and listen on private proxy port 9124.
+services:
+  codex-work:
+    build:
+      context: ../..
+      dockerfile: integrations/codex_worker/Dockerfile
+    read_only: true
+    privileged: false
+    cap_drop: [ALL]
+    # Only trusted supervisor switches tools to a distinct UID per window.
+    # No tool child inherits capabilities; parent UID 0 is inaccessible from tool /proc.
+    # DAC_OVERRIDE lets the trusted supervisor purge 0700 native histories owned by tool UIDs.
+    cap_add: [SETUID, SETGID, CHOWN, KILL, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+    environment:
+      CODEX_WORK_CONTROL_TOKEN: ${GPT_WORK_CONTROL_TOKEN:?set a random control token}
+    volumes:
+      - codex-supervisor:/state
+      - codex-native:/native
+      - codex-workspaces:/workspaces
+      # Optional main repositories must be explicitly reviewed read-only mounts.
+      # Never mount Haven data, auth, key files, host home or Docker socket.
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=256m,mode=1777
+    networks: [work-control, work-egress]
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2
+    stop_grace_period: 30s
+    restart: unless-stopped
+networks:
+  work-control:
+    internal: true
+  work-egress: {}
+volumes:
+  codex-supervisor: {}
+  codex-native: {}
+  codex-workspaces: {}

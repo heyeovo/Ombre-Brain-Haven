@@ -133,6 +133,10 @@ class GPTChatRequests:
                                   (profile_id, session_id, time.time())).fetchone()
             if active:
                 return {"ok": False, "code": "conversation_busy"}
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='gpt_work_requests'").fetchone():
+                work = conn.execute("SELECT 1 FROM gpt_work_requests WHERE profile_id=? AND session_id=? AND state IN ('admitted','dispatching','running','stopping','unknown','saving')", (profile_id, session_id)).fetchone()
+                if work:
+                    return {"ok": False, "code": "conversation_busy"}
             accepted_at = datetime.now(timezone.utc)
             if body.get("wake") is True and not admit_gpt_wake(
                 conn, profile_id, session_id, request_id, accepted_at, body.get("expected_state_version")

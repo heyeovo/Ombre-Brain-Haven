@@ -17,7 +17,7 @@
 环境变量只在 [ENV_VARS.md](../../ENV_VARS.md) 维护。`compose.example.yaml` 是新增 worker 的审查样例，**不是当前线上 Compose**。
 
 1. 构建 `docker build -f integrations/codex_worker/Dockerfile -t haven-codex-work .`。
-2. 将 Gateway 与 worker 接到私有 control 网络；worker 的 9130、Gateway 的 9124 不映射公网端口。
+2. 将 Gateway 与 worker 接到私有 control 网络。按 ENV_VARS 配置 Gateway 工作代理监听该网络中的本机地址，默认仅回环。worker 的 9130、Gateway 的 9124 不映射公网端口。
 3. 配置匹配的控制令牌和私有代理地址。worker 不获得 SIWC token；每轮仅接收 Gateway 的随机可撤销租约。
 4. 配置三个持久卷、只读根、cap-drop、最小 supervisor capabilities、资源限制和健康检查。不要把工具用户改为 root。
 5. 首次只能做无推理检查；真实推理、正式部署与 main 合并分别需要用户授权。

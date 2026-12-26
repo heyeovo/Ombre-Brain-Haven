@@ -212,6 +212,7 @@ Webhook 推送格式（JSON）：
 | `GPT_WORK_WORKER_URL` | Gateway；空 | worker 私有 HTTP 地址，例如 `http://codex-work:9130`；不配置时拒绝新工作 |
 | `GPT_WORK_CONTROL_TOKEN` | Gateway 与 worker；必填随机至少 32 字符 | 私有控制接口 Bearer；worker 中对应 `CODEX_WORK_CONTROL_TOKEN`，不得挂给工具 UID |
 | `GPT_WORK_PROXY_URL` | Gateway；空 | 从 worker 可达的 Gateway 私有模型代理，如 `http://gateway:9124/v1`；只允许此部署指定地址 |
+| `GPT_WORK_PROXY_HOST` | Gateway；默认 127.0.0.1 | 工作代理监听地址。跨容器部署时指定 Gateway 在专用控制网络中的地址，不能监听所有网卡。 |
 | `GPT_WORK_PROXY_PORT` | Gateway；9124 | WS-only 代理监听端口，不发布公网；一个工作监督实例独占 |
 | `CODEX_WORK_CONTROL_TOKEN` | worker；无默认 | 与 Gateway 控制令牌匹配；仅可信 supervisor 环境可读 |
 | `CODEX_WORK_PORT` | worker；9130 | 私有控制与 health 监听端口 |

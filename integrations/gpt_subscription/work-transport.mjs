@@ -121,6 +121,7 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
 if (process.argv[1]?.endsWith('/work-transport.mjs') || process.argv[1]?.endsWith('\\work-transport.mjs')) {
   const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
   const transport = startTransport({ emit, root: process.env.HAVEN_GPT_ROOT, keyFile: process.env.OMBRE_GPT_KEY_FILE,
+    host: process.env.GPT_WORK_PROXY_HOST || '127.0.0.1',
     port: Number(process.env.GPT_WORK_PROXY_PORT || 9124) });
   createInterface({ input: process.stdin }).on('line', line => {
     try { const b = JSON.parse(line); if (b.op === 'bind') transport.bind(b); else if (b.op === 'revoke') transport.revoke(b.lease);

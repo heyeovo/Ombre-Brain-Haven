@@ -140,20 +140,20 @@
 - 密钥变量只从 Coolify 环境注入；Compose 文件不包含真实值。上游模型密钥只允许注入 Gateway，Brain / Dashboard 不得接收。该栈不发布宿主机端口。
 - 现行发布流程为推送`main`触发原有自动部署，无需手动更新SHA变量或重复核对构建来源；回滚另行确认，版本与健康验收见README「Coolify VPS Compose栈」。
 
-## ChatGPT OAuth（Headless 模式）
+## Claude App 公网 MCP OAuth
 
-仅在 claude.ai 等平台通过 OAuth 连接时需要：
+历史变量前缀保留。只注入 Brain。所有密钥通过部署平台的 secret 管理，示例 Compose 只负责透传。
 
 | 变量名 | 说明 |
 |--------|------|
-| `OMBRE_CHATGPT_OAUTH_CLIENT_ID` | OAuth Client ID |
-| `OMBRE_CHATGPT_OAUTH_CLIENT_SECRET` | OAuth Client Secret |
-| `OMBRE_CHATGPT_OAUTH_ACCESS_TOKEN` | 预置 Access Token |
-| `OMBRE_CHATGPT_OAUTH_REFRESH_TOKEN` | 预置 Refresh Token |
-| `OMBRE_CHATGPT_OAUTH_PUBLIC_BASE_URL` | OAuth 公开地址 |
-| `OMBRE_CHATGPT_OAUTH_PROTECTED_HOSTS` | 受保护主机列表 |
+| `OMBRE_CHATGPT_OAUTH_CLIENT_ID` | 必填，Claude 自有 OAuth 客户端 ID |
+| `OMBRE_CHATGPT_OAUTH_CLIENT_SECRET` | 必填，客户端独立随机密钥，填入 Claude 连接器设置 |
+| `OMBRE_CHATGPT_OAUTH_APPROVAL_SECRET` | 必填，另生成至少 32 个字符的高熵随机口令，仅在本人访问原域名的授权或撤销页时输入，不能与 ID、客户端密钥或旧令牌复用 |
+| `OMBRE_CHATGPT_OAUTH_PUBLIC_BASE_URL` | 必填，原 HTTPS 根地址，无路径、查询或片段，主机名自动受保护 |
+| `OMBRE_CHATGPT_OAUTH_PROTECTED_HOSTS` | 逗号分隔的额外受保护主机名，不带端口，优先于内网名单 |
+| `OMBRE_CHATGPT_OAUTH_INTERNAL_HOSTS` | 补充允许直连的内网主机名或 IP，逗号分隔，不带端口。默认已有 haven-brain、brain、localhost、127.0.0.1、[::1]。仅填写可信内网地址 |
 
-Coolify 仅在需要向 Claude App 等公网 Remote MCP 客户端开放 Brain 时，为 Brain 注入这组变量；真实 Client Secret、Access Token 与 Refresh Token 只保存在部署平台 secret 中。Dashboard 与 Brain 位于同一 Coolify 网络时，应使用 Brain 的内部服务地址，不通过公网 OAuth 地址回连。
+缺少必要配置时公网 MCP 拒绝访问。旧的 `OMBRE_CHATGPT_OAUTH_ACCESS_TOKEN`、`OMBRE_CHATGPT_OAUTH_REFRESH_TOKEN`、自定义回调和旧 TTL 覆盖均停用。更换凭据前先在原连接撤销页撤销，避免恢复旧配置时在原有效期内重新生效。
 
 ## Webhook
 

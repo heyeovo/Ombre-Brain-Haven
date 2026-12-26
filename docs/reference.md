@@ -41,6 +41,7 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | `gpt_chat_requests.py` | GPT 聊天请求的持久准入登记、同窗并发互斥与重启后防重复执行；只存摘要/状态，不存正文。GPT 用户发送重置长沉默与后台消费唤醒机会均同登记事务提交。 |
 | `gpt_context_audit.py` | GPT 无正文审计的严格字段校验、请求对象指纹、执行阶段、真实 usage 与上游缓存/额度候选完成证据白名单投影；永久删除窗口时清除同 profile/session 证据 |
 | `integrations/gpt_subscription/` | 固定官方 SIWC DevKit 源码及许可、AES-GCM 加密、跨进程刷新锁/轮换恢复、stdin 管理导入与本机 SSH 登录交接；Node 依赖由 package-lock 固定 |
+| `claude_mcp_oauth.py` | Brain 公网 MCP 的 Claude 客户端授权、令牌与内网主机校验 |
 | `server.py` | **Brain** 入口（约 700KB）。MCP 工具注册（`@mcp.tool`）+ REST API（`@mcp.custom_route`）+ 记忆核心 |
 | `gateway.py` | **Gateway** 入口（约 1MB）。OpenAI 兼容转发 + `/gateway` 前缀路由 + 注入/召回管线（透镜调试区分检索前排除与相关性拒绝）+ cc 持久化路由（`Route()` 注册） |
 | `gateway_state.py` | 窗口状态查询按 profile 和窗口只读附带已启用 GPT 线路的最近失败类别 `gpt_wake_failure`（quota / failed），无失败则省略，不返回错误原文。Gateway/cc SQLite 状态：按引擎独立的唤醒提示词（`cc_agent_wake_prompt`、`gpt_agent_wake_prompt`，含更新时间）、带永久消息 ID 与聊天日期的会话原文、窗口闲聊/工作模式与 MCP 覆盖、固定 handoff、版本化按天滚动配置及 turn watermark、每协作者唯一主窗标记、软删除防复活、全局 Pro 额度快照、独立 `daily_reviews`、图片/文件附件、协作者归属与提示词、幂等写入、跨设备冲突、CC Pro/API 分线路 session 与 context revision 成对指针及上一检查点、显式 Haven 正文恢复的原子 lane 切换记录、Context GC 配置/历史、带 `created/recalled/breath` 原因与 context revision 生命周期的召回隔离账本；日期清单按日汇总正文、工具、附件视觉/文件正文（attachment_image_tokens 单列图片子集，不重复计入 total）、召回、thinking、运行时时间戳、消息框架和 agent wake 的 token 预估；CC 严格提交可同事务写 agent wake 结果、活动/cache 时间、next wake、silence timer 与 Bark outbox，正式主动消息（含 quiet，`delivery` 原样保存在 raw）还会在该事务内解除缓存保活的临时暂停，no-op 不解除；初始化事务约束见下方「cc 持久化（Haven 侧）」节 |
@@ -147,6 +148,18 @@ OMBRE_SCORING_WARMTH_BOOST= # 温暖偏置初始值
 ```
 
 ## REST API
+
+### Claude 公网 MCP
+
+`GET /.well-known/oauth-protected-resource/mcp` 和 `GET /.well-known/oauth-authorization-server` 提供发现。授权固定为 Claude 回调 `https://claude.ai/api/mcp/auth_callback`，仅对应本机公开根地址的 `/mcp` 资源。未提供 resource 时默认该地址，显式不匹配则拒绝。保留原有元数据和授权、换票别名。
+
+- `GET /oauth/authorize` 只显示确认页。本人同源 POST 确认后签发 5 分钟一次性授权码，绑定 S256 PKCE。仅保留最近一次待兑换码。
+- `POST /oauth/token` 使用客户端 Basic 或表单密钥。新授权兑换成功后替换原连接。访问令牌最长 1 小时，续期同时轮换两个令牌，首次兑换满 30 天须重新授权。
+- `POST /oauth/revoke` 校验客户端，提交当前任一令牌撤销整组授权。本人也可通过 `GET /oauth/disconnect` 打开页面并同源 POST 撤销，待兑换码一并失效。
+- state 卷的独立 `claude-mcp.sqlite3` 按服务地址与客户端、口令组合隔离，保存摘要、挑战值和期限。首次写入建表，事务内消费授权码或续期。恢复旧备份可能恢复未到期授权，恢复后需重新撤销或更换凭据。
+- 中间件对 Brain 的 `/mcp`、`/sse`、`/messages` 逐请求校验，直连内网名单、预检和发现/授权端点除外。独立跑团和 REST 鉴权不变。部署边界见 [README](../README.md#mcp)。
+
+### Dashboard 路由
 
 **完整路由以代码为准**（`server.py` 的 `@mcp.custom_route` 90+ 条 + `gateway.py` / `trpg_mcp.py` 的 `Route()`），用 `grep -oE "@mcp\.custom_route\(\"[^\"]*\"" server.py` 实时查。下面列出 dashboard 前端实际消费的核心组：
 

@@ -305,4 +305,69 @@ class WorkLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.service.store.reply('p', 'r', 73))
 
 
+
+    async def test_running_reconnect_then_stop_preserves_partial_and_decline(self):
+        svc = self.service
+        row, _ = svc.store.admit('p', command())
+        svc.store.update('p', 'r', row['lease'], state='running', turn_id='t')
+        svc.store.emit('p', 'r', {'type': 'inference_completed', 'prewarm': True})
+        svc.store.native('p', 'r', row['lease'], 1, {'method': 'item/completed', 'params': {
+            'item': {'id': 'denied', 'type': 'commandExecution', 'status': 'declined'}}})
+        svc.store.pending('p', 'r', 23, time.time() + 60)
+        waiting = asyncio.Event()
+        closed = False
+        async def worker(scope, action, **kw):
+            nonlocal closed
+            if action == 'close':
+                closed = True
+                return {'ok': True}
+            if closed:
+                return {'live': False, 'events': []}
+            if kw['after'] == 1:
+                return {'live': True, 'events': [{'seq': 2, 'message': {'method': 'item/agentMessage/delta',
+                    'params': {'itemId': 'a', 'delta': 'partial'}}}]}
+            waiting.set()
+            await asyncio.Event().wait()
+        svc.worker = AsyncMock(side_effect=worker)
+        body = {'session_id': 's', 'request_id': 'r', 'action': 'status'}
+        first = await svc.control('p', body)
+        await asyncio.wait_for(waiting.wait(), 3)
+        next_page = await svc.control('p', {**body, 'after_seq': first['events'][-1]['seq']})
+        self.assertEqual(len(next_page['events']), 1)
+        await svc.control('p', {**body, 'action': 'stop'})
+        await asyncio.wait_for(svc.tasks['p', 'r'], 3)
+        turn = self.state.get_conversation_turn_by_request_id(profile_id='p', request_id='r')
+        raw = json.loads(turn['raw_json'])
+        self.assertEqual((raw['outcome'], turn['assistant_text']), ('cancelled', 'partial'))
+        self.assertEqual(raw['tools'][0]['status'], 'error')
+        self.assertEqual(raw['tools'][0]['error'], '已拒绝操作')
+        self.assertIsNone(raw['usage'])
+        self.assertFalse(svc.store.replies('p', 'r'))
+        self.assertFalse(any(c.kwargs.get('method') == 'turn/start' for c in svc.worker.await_args_list))
+
+    async def test_next_turn_rebinds_native_thread_even_without_restart(self):
+        svc = self.service
+        old, _ = svc.store.admit('p', command())
+        svc.store.thread('p', 's', 'native')
+        for prewarm in [True, False, False]:
+            svc.store.emit('p', 'r', {'type': 'inference_completed', 'prewarm': prewarm})
+        svc.store.update('p', 'r', old['lease'], state='saved')
+        for i in range(2):
+            if i:
+                svc.store = GPTWorkStore(self.state.db_path)
+            row, _ = svc.store.admit('p', command(request=f'next{i}', expected_last_round_id=i))
+            svc.worker = AsyncMock(side_effect=[
+                {'ok': True}, {'events': []}, {'ok': True},
+                {'result': {'thread': {'id': 'native'}}}, {'result': {'turn': {'id': 't'}}},
+                {'live': True, 'events': [{'seq': 1, 'message': {'method': 'turn/completed',
+                    'params': {'turn': {'id': 't', 'status': 'completed'}}}}]}])
+            await svc.run(row, True)
+            calls = svc.worker.await_args_list
+            self.assertEqual([c.kwargs.get('method', c.args[1]) for c in calls],
+                             ['close', 'events', 'bind', 'thread/resume', 'turn/start', 'events'])
+            self.assertEqual(calls[3].kwargs['params']['threadId'], 'native')
+            self.assertEqual(svc.proxy.await_args.args[0]['prior'], 2)
+            self.assertEqual(svc.store.get('p', 's', f'next{i}')['state'], 'saved')
+
+
 if __name__ == '__main__': unittest.main()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta
@@ -368,8 +369,11 @@ class AutomationStore:
         self, *, task_type: str, engine: str, model: str = "",
     ) -> dict:
         normalized_engine = str(engine or "").strip().lower()
-        if normalized_engine not in {"api", "pro"}:
-            raise ValueError("execution engine must be api or pro")
+        if normalized_engine == "gpt_subscription" and task_type == "daily_review":
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", str(model or "").strip()):
+                raise ValueError("请选择有效的 GPT 模型")
+        elif normalized_engine not in {"api", "pro"}:
+            raise ValueError("unsupported execution engine")
         normalized_model = str(model or "").strip()[:200]
         if normalized_engine == "pro" and not normalized_model:
             normalized_model = "claude-sonnet-4-6"

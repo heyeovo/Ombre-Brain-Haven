@@ -450,13 +450,15 @@ class GPTWorkService:
             if msg.get('method') in {'item/started', 'item/completed'} and item.get('type') in {'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'plan'}:
                 tool = {'id': item.get('id'), 'name': {'commandExecution': 'Bash', 'fileChange': 'Edit'}.get(item['type'], item.get('tool', item['type'])),
                         'input': {'command': item.get('command'), 'cwd': item.get('cwd')} if item['type'] == 'commandExecution' else item.get('arguments', item.get('changes')),
-                        'status': 'error' if item.get('status') == 'failed' or item.get('success') is False or item.get('exitCode', 0) not in (None, 0) else 'completed',
+                        'status': 'error' if item.get('status') in ('failed', 'declined') or item.get('success') is False or item.get('exitCode', 0) not in (None, 0) else 'completed',
                         'result': str(item.get('aggregatedOutput', '\n'.join(part.get('text', '') for part in item.get('contentItems') or []) or json.dumps(item.get('result', item.get('changes', '')), ensure_ascii=False)))[:16000]}
                 if item['type'] == 'dynamicToolCall' and item.get('tool') == 'haven_mcp_call' and isinstance(item.get('arguments'), dict):
                     args = item['arguments']
                     catalogue = {t['name']: t.get('description', t['name']).split(' — ')[0] for t in body.get('mcp_catalog', [])}
                     tool['name'] = catalogue.get(args.get('name'), 'MCP')
                     tool['input'] = args.get('arguments', {})
+                if item.get('status') == 'declined':
+                    tool['error'] = '已拒绝操作'
                 if msg['method'] == 'item/started':
                     tool['status'] = 'running'
                 if ('tool', tool['id']) not in order:
@@ -466,7 +468,8 @@ class GPTWorkService:
         final = current.get('outcome') or ('completed' if outcome == 'completed' else 'cancelled' if outcome == 'interrupted' else 'failed')
         self.store.update(profile, request, lease, state='saving', outcome=final)
         usage = [e for e in events if e.get('type') == 'inference_completed']
-        tokens = {key: sum(e.get(key, 0) for e in usage if not e.get('prewarm')) for key in ['input_tokens', 'output_tokens', 'cached_tokens']} if usage else None
+        generated = [e for e in usage if not e.get('prewarm')]
+        tokens = {key: sum(e.get(key, 0) for e in generated) for key in ['input_tokens', 'output_tokens', 'cached_tokens']} if generated else None
         if tokens:
             tokens['total_tokens'] = tokens['input_tokens'] + tokens['output_tokens']
             tokens['reasoning_tokens'] = None

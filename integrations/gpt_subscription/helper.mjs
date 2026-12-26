@@ -37,8 +37,11 @@ lines.on('line', (line) => {
   if (stopping) return;
   let command;
   try {
-    if (Buffer.byteLength(line) > 4 * 1024 * 1024) throw new Error();
+    const bytes = Buffer.byteLength(line);
+    if (bytes > 64 * 1024 * 1024) throw new Error();
     command = JSON.parse(line);
+    if (bytes > 4 * 1024 * 1024 && !(command?.op === 'stream' && Array.isArray(command.request?.input)
+        && command.request.input.some(item => item?.role === 'user' && Array.isArray(item.content)))) throw new Error();
     if (!command || typeof command !== 'object') throw new Error();
   } catch { emit({ type: 'error', error: new ChatGPTError('invalid_request', '请求无效。').toJSON() }); shutdown(); return; }
   if (current) {
@@ -74,7 +77,8 @@ async function run(command, context) {
     else if (command.op === 'stream') {
       let metadata = { usage: null };
       await client.streamResponse({ ...command.request, signal: abort.signal,
-        ...(context.id ? { responseTransport: websocket.stream } : {}),
+        ...(context.id ? { responseTransport: (token, options, signal) =>
+          websocket.stream(token, { ...options, windowScope: command.window_scope }, signal) } : {}),
         expectedProfileId: command.expected_connection_id,
         ...(command.request.tools ? { onToolContinuation: (items) => send({ type: 'tool_continuation', items }) } : {}),
         ...(command.audit_hash ? { expectedRequestHash: command.audit_hash,
@@ -88,6 +92,7 @@ async function run(command, context) {
           }),
           onReceipt: (value) => send({ type: 'receipt', ...value }),
         } : {}),
+        onThinking: (text) => send({ type: 'thinking', text }),
         onDelta: (text) => send({ type: 'delta', text }), onCompleted: (value) => { metadata = value; } });
       send({ type: 'completed', ...metadata });
     } else throw new ChatGPTError('invalid_request', '不支持的授权操作。');

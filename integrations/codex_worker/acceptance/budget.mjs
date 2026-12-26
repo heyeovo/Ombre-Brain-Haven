@@ -3,16 +3,20 @@ import { openSync, readFileSync, writeSync, ftruncateSync, fsyncSync, closeSync 
 import { createHash } from 'node:crypto';
 
 export class AcceptanceBudget {
-  constructor(path, estimate, authorization, resume = false) {
+  constructor(path, estimate, authorization, resume = false, probe = false) {
     if (!authorization) throw new Error('acceptance_authorization_required');
     this.estimate = estimate;
     this.history = new WeakMap();
     this.state = { authorization, max_requests: 8, max_input: 100000, output_stop: 4000,
       requests: 0, input: 0, output: 0, cached: 0, pending: null, closed: false, evidence: [] };
+    if (probe) {
+      if (resume) throw new Error('probe_requires_new_batch');
+      Object.assign(this.state, { probe: true, max_requests: 4, max_input: 50000, output_stop: 1000 });
+    }
     if (resume) {
       const previous = JSON.parse(readFileSync(path, 'utf8'));
       const legacyPrewarmOnly = !previous.close_reason && previous.evidence?.every(e => e.prewarm);
-      if (previous.authorization !== authorization || !previous.closed || previous.pending
+      if (previous.probe || previous.authorization !== authorization || !previous.closed || previous.pending
           || (!legacyPrewarmOnly && previous.close_reason !== 'supervisor_exit')
           || previous.requests >= 8 || previous.input >= 100000 || previous.output >= 4000) {
         throw new Error('acceptance_batch_cannot_resume');
@@ -32,6 +36,27 @@ export class AcceptanceBudget {
     ftruncateSync(this.fd, bytes.length);
     fsyncSync(this.fd);
   }
+  // Compare complete frames in memory only. Counts are item boundaries, never token hits.
+  compare(gate, body) {
+    if (body.generate === false) return { phase: 'prewarm' };
+    const phase = !this.lastGate ? 'first' : this.lastGate === gate ? 'same_lease' : 'new_lease';
+    this.lastGate = gate;
+    if (body.previous_response_id) return { phase, incremental: true };
+    const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const fields = ['model', 'instructions', 'tools', 'prompt_cache_key', 'reasoning'];
+    const current = Object.fromEntries(fields.map(k => [k, k in body ? digest(body[k]) : null]));
+    const items = Array.isArray(body.input) ? body.input.map(digest) : null;
+    if (!this.baseline) this.baseline = { current, items };
+    const first = this.baseline;
+    let common = null;
+    if (items && first.items) {
+      common = 0;
+      while (common < items.length && items[common] === first.items[common]) common++;
+    }
+    return { phase, incremental: false, changed: fields.filter(k => first.current[k] !== current[k]),
+      has_cache_key: Boolean(body.prompt_cache_key), common_items: common,
+      first_items: first.items?.length ?? null, input_items: items?.length ?? null };
+  }
   reserve(gate, body) {
     const s = this.state;
     if (s.closed || s.pending) throw new Error('acceptance_budget_closed_or_pending');
@@ -45,7 +70,7 @@ export class AcceptanceBudget {
       s.closed = true; s.close_reason = 'budget_stop'; this.persist(); throw new Error('acceptance_budget_stop');
     }
     s.requests++;
-    s.pending = { number: s.requests, reservation, bound, prewarm: body.generate === false,
+    s.pending = { ...(s.probe ? { prefix: this.compare(gate, body) } : {}), number: s.requests, reservation, bound, prewarm: body.generate === false,
       hash: createHash('sha256').update(JSON.stringify(body)).digest('hex') };
     this.persist(); // Must complete BEFORE any upstream inference frame is sent.
   }

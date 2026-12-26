@@ -44,6 +44,8 @@ Gateway/worker 重启后只读 journal、resume/read 原生历史来核对结果
 
 真实验收的临时代理可用 `acceptance/preload.mjs` 加载独立预算保护；它不在生产 worker 镜像的复制范围内，也不由普通 Gateway 启动。参数唯一维护在 ENV_VARS 的验收小节；账本独占创建、发送前持久记录保守输入 reservation、计入 prewarm，达到请求/输入/输出阈值或出现未知请求/用量时阻止后续推理。离线验证：`node --test integrations/codex_worker/acceptance/budget.test.mjs`。preloader 仍需与实际临时执行编排一起验收，单元测试通过不代表真实任务通过。
 
+缓存诊断使用独立新批次，启动前按 ENV_VARS 核对 probe 设置和授权。先发一条只需简短回复的固定文字，随后在同一窗口直接发第二条，不插入 native-read、不换模型、不调用工具。两轮都经过重新绑定。账本 prefix 区分预热、首帧、同租约续接和新租约，增量帧不声称可比较完整前缀。完整帧与首个完整请求比较模型、指令、工具、缓存键和推理配置，记录变化字段名与连续相同的输入项数，不记录原文或缓存键值。相同项数不等于服务端缓存 token 数。遇到零命中、未知用量或断线即结束，不能据此自动增加预算。
+
 `acceptance/run.py` 是显式授权后才启动的临时 stdio 控制器：使用新 SQLite 库、合成窗口和合成 MCP 回执；现有 SIWC 只经 Gateway 官方客户端及刷新锁访问。交互控制台传命令时使用 ASCII JSON 或标准 UTF-8 文件输入，避免 Windows 控制台编码损坏正文。同批预算接续必须保留累计计数、无未知请求且未耗尽上限，旧失败请求不重发。真实批次结果及未覆盖项只保存在 handoff 和独立证据目录，不据此宣称部署完成。
 
 之后才申请限定任务及真实推理预算，覆盖调查→改测试项目→运行测试、审批/拒绝、停止、手机离开接回、缓存与 token 刷新。回退时关闭新入口、停止独立 worker，保留三卷与 Haven 映射；普通 GPT chat、CC/selfhost 沿用原线路，不回滚正式数据库。

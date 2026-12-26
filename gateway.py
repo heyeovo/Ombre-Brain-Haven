@@ -2717,7 +2717,10 @@ class GatewayService:
                 if op == "status" and not service.key_file:
                     return JSONResponse({"ok": True, "configured": False, "status": "disconnected", "sharing": False,
                                          "login_method": "local_ssh_import", "limits": None}, headers=headers)
-                result = await service.call(profile_id, op)
+                if op == "models":
+                    result = await service.model_catalog(profile_id, allow_cached=request.query_params.get("purpose") == "chat")
+                else:
+                    result = await service.call(profile_id, op)
                 return JSONResponse(result, status_code=self._gpt_result_status(result), headers=headers)
             raw = bytearray()
             async for chunk in request.stream():
@@ -4202,8 +4205,9 @@ class GatewayService:
         auth_result = self._authorize(request.headers.get("Authorization", ""))
         if auth_result is not None:
             return auth_result
+        gpt = request.scope.get("path", "").endswith("/gpt/agent-wake-prompt")
         if request.method == "DELETE":
-            self.state_store.delete_cc_agent_wake_prompt()
+            self.state_store.delete_cc_agent_wake_prompt(gpt=gpt)
         elif request.method == "PUT":
             try:
                 body = await request.json()
@@ -4214,9 +4218,9 @@ class GatewayService:
                 for key in ("instructions", "tool_description")
             ):
                 return JSONResponse({"error": "instructions and tool_description are required"}, status_code=400)
-            value = self.state_store.save_cc_agent_wake_prompt(body["instructions"], body["tool_description"])
+            value = self.state_store.save_cc_agent_wake_prompt(body["instructions"], body["tool_description"], gpt=gpt)
             return JSONResponse({"ok": True, "config": value})
-        return JSONResponse({"ok": True, "config": self.state_store.load_cc_agent_wake_prompt()})
+        return JSONResponse({"ok": True, "config": self.state_store.load_cc_agent_wake_prompt(gpt=gpt)})
 
     async def handle_cc_appearance_get(self, request: Request) -> JSONResponse:
         auth_result = self._authorize(request.headers.get("Authorization", ""))
@@ -21914,6 +21918,7 @@ def create_gateway_app(
             Route("/api/persona/exchange", persona_exchange, methods=["POST"]),
             Route("/api/cc/personas", cc_personas, methods=["GET", "POST", "DELETE"]),
             Route("/api/cc/agent-wake-prompt", cc_agent_wake_prompt, methods=["GET", "PUT", "DELETE"]),
+            Route("/api/gpt/agent-wake-prompt", cc_agent_wake_prompt, methods=["GET", "PUT", "DELETE"]),
             Route("/api/cc/appearance", cc_appearance, methods=["GET", "POST"]),
             Route("/api/cc/appearance/background", cc_appearance_background, methods=["GET", "POST", "DELETE"]),
             Route("/api/cc/upstream", cc_upstream, methods=["GET", "POST"]),

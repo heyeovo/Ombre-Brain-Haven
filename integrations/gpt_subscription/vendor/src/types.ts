@@ -77,7 +77,8 @@ export type ResponseInputMessage = {
 } | {
   role: "user";
   content: [{ type: "input_text"; text: string },
-    { type: "input_image"; image_url: string; detail: "auto" }];
+    { type: "input_image"; image_url: string; detail: "auto" },
+    ...{ type: "input_image"; image_url: string; detail: "auto" }[]];
 };
 
 // Haven modification 2026-11-16: passive quota evidence, not an entitlement decision.
@@ -119,12 +120,13 @@ export interface StreamResponseOptions {
   model: string;
   input: string | (ResponseInputMessage | import("openai").OpenAI.Responses.ResponseInputItem)[];
   instructions?: string;
-  reasoning?: { effort: Exclude<import("openai").OpenAI.ReasoningEffort, null> };
+  reasoning?: { summary?: "auto"; effort?: Exclude<import("openai").OpenAI.ReasoningEffort, null> };
   tools?: import("openai").OpenAI.Responses.Tool[];
   tool_choice?: "none";
   include?: ["reasoning.encrypted_content"];
   expectedProfileId?: string;
   signal?: AbortSignal;
+  onThinking?: (delta: string) => void;
   onDelta?: (delta: string) => void;
   // Haven audit: awaited before model send; private-pipe acknowledgement is durable.
   expectedRequestHash?: string;

@@ -37,27 +37,27 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | `outlook_store.py` | 个人 Outlook 设备码授权、串行刷新、Graph 日历/To Do、言之资源缓存和短码映射；独立 `state_dir/outlook.sqlite` |
 | `gpt_work.py` / `gpt_work_store.py` | 独立 Codex 工作请求、原生线程映射、profile/session 租约、事件/审批日志、幂等与保存/恢复；不重跑未知派发 |
 | `integrations/codex_worker/` | 固定 App Server 的独立容器、按窗口 UID 隔离、私有控制接口、原生历史与工作目录持久卷；部署边界见该目录 README |
-| `gpt_subscription.py` | Gateway 的 GPT 订阅文字、单张图片与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
-| `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |
+| `gpt_subscription.py` | Gateway 的 GPT 订阅文字、公开思考摘要、多轮多图与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
+| `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、稳定会话标识、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |
 | `gpt_subscription_proxy.py` | Brain 的 GPT 对外入口：认证后通过既有内部地址转发至独立 Gateway，保留流式/取消语义；不持有授权或创建第二个 GPT 服务 |
 | `gpt_chat_requests.py` | GPT 聊天请求的持久准入登记、同窗并发互斥与重启后防重复执行；只存摘要/状态，不存正文。GPT 用户发送重置长沉默与后台消费唤醒机会均同登记事务提交。 |
 | `gpt_context_audit.py` | GPT 无正文审计的严格字段校验、请求对象指纹、执行阶段、真实 usage 与上游缓存/额度候选完成证据白名单投影；永久删除窗口时清除同 profile/session 证据 |
 | `integrations/gpt_subscription/` | 固定官方 SIWC DevKit 源码及许可、AES-GCM 加密、跨进程刷新锁/轮换恢复、stdin 管理导入与本机 SSH 登录交接；Node 依赖由 package-lock 固定 |
 | `server.py` | **Brain** 入口（约 700KB）。MCP 工具注册（`@mcp.tool`）+ REST API（`@mcp.custom_route`）+ 记忆核心 |
 | `gateway.py` | **Gateway** 入口（约 1MB）。OpenAI 兼容转发 + `/gateway` 前缀路由 + 注入/召回管线（透镜调试区分检索前排除与相关性拒绝）+ cc 持久化路由（`Route()` 注册） |
-| `gateway_state.py` | Gateway/cc SQLite 状态：单行唤醒提示词自定义（`cc_agent_wake_prompt`，含更新时间）、带永久消息 ID 与聊天日期的会话原文、窗口闲聊/工作模式与 MCP 覆盖、固定 handoff、版本化按天滚动配置及 turn watermark、每协作者唯一主窗标记、软删除防复活、全局 Pro 额度快照、独立 `daily_reviews`、图片/文件附件、协作者归属与提示词、幂等写入、跨设备冲突、CC Pro/API 分线路 session 与 context revision 成对指针及上一检查点、显式 Haven 正文恢复的原子 lane 切换记录、Context GC 配置/历史、带 `created/recalled/breath` 原因与 context revision 生命周期的召回隔离账本；日期清单按日汇总正文、工具、附件视觉/文件正文（attachment_image_tokens 单列图片子集，不重复计入 total）、召回、thinking、运行时时间戳、消息框架和 agent wake 的 token 预估；CC 严格提交可同事务写 agent wake 结果、活动/cache 时间、next wake、silence timer 与 Bark outbox，正式主动消息（含 quiet，`delivery` 原样保存在 raw）还会在该事务内解除缓存保活的临时暂停，no-op 不解除；初始化事务约束见下方「cc 持久化（Haven 侧）」节 |
+| `gateway_state.py` | 窗口状态查询按 profile 和窗口只读附带已启用 GPT 线路的最近失败类别 `gpt_wake_failure`（quota / failed），无失败则省略，不返回错误原文。Gateway/cc SQLite 状态：按引擎独立的唤醒提示词（`cc_agent_wake_prompt`、`gpt_agent_wake_prompt`，含更新时间）、带永久消息 ID 与聊天日期的会话原文、窗口闲聊/工作模式与 MCP 覆盖、固定 handoff、版本化按天滚动配置及 turn watermark、每协作者唯一主窗标记、软删除防复活、全局 Pro 额度快照、独立 `daily_reviews`、图片/文件附件、协作者归属与提示词、幂等写入、跨设备冲突、CC Pro/API 分线路 session 与 context revision 成对指针及上一检查点、显式 Haven 正文恢复的原子 lane 切换记录、Context GC 配置/历史、带 `created/recalled/breath` 原因与 context revision 生命周期的召回隔离账本；日期清单按日汇总正文、工具、附件视觉/文件正文（attachment_image_tokens 单列图片子集，不重复计入 total）、召回、thinking、运行时时间戳、消息框架和 agent wake 的 token 预估；CC 严格提交可同事务写 agent wake 结果、活动/cache 时间、next wake、silence timer 与 Bark outbox，正式主动消息（含 quiet，`delivery` 原样保存在 raw）还会在该事务内解除缓存保活的临时暂停，no-op 不解除；初始化事务约束见下方「cc 持久化（Haven 侧）」节 |
 | `trpg_store.py` | 独立 `state/trpg.sqlite`；profile 隔离、phase/CAS、角色/检定/日志事务、公开与 DM 前情提要（recap）、每局设置与言之续接运行态、结束只读档案与模组软删除；`view_for` 是玩家可见性与字段白名单的唯一查询边界 |
 | `trpg_dice.py` | 通用表达式掷骰、CoC 7 d100、三档难度、奖励/惩罚骰和 SAN 损失式；生产用 `secrets`，测试可注入随机源 |
 | `trpg_mcp.py` | Brain HTTP 端口上的两个独立 FastMCP + 小羊 REST；独立 Bearer 鉴权，组合主/子 lifespan 启动 session manager |
 | `appearance_config.py` | Dashboard 外观配置的服务端白名单 normalize，背景图 MIME/体积/尺寸校验、EXIF 方向修正与压缩；不接受客户端直接指定任意图片路径 |
 | `conversation_slice_store.py` | CC 自动聊天切片的独立 SQLite 契约：在 `gateway_state.db` 中维护版本化批次、切片、任务状态、CAS 重切 revision 与独立 embedding 元数据；负责永久消息规范化 hash、source/coverage 校验、幂等创建、原子激活、source 变化失效及窗口永久删除级联。本模块不调用模型、不做召回或 Context 注入；初始化事务约束见下方「cc 持久化（Haven 侧）」节 |
 | `conversation_slice_engine.py` | CC 自动聊天切片离线生成的未完成工作流：保留版本化硬约束、按 session 隔离的切片、slice-only、raw 退出入队、人工重切、最多 14 个真实聊天日的首批回填估算与显式任务执行；正式日回顾不调用本模块，后台暂不自动消费恢复队列，也不做召回或 Context 注入 |
-| `agent_wake_store.py` | CC 主动唤醒的 Haven 持久控制面：在 `gateway_state.db` 中维护 profile/session/lane 级 schedule、双开关、cache/agent/silence 时钟、最多 5 条 `agent_wake_alarms` 及最早闹钟镜像、版本 CAS、到期 claim、可恢复 lease 与幂等 wake run；只负责持久契约，不执行模型 turn |
-| `agent_wake_scheduler.py` | CC 主动唤醒的 30 秒持久调度桥：领取 Haven due schedule，以独立 Bearer callback 调用 Dashboard 后台 runner，并把完成、deferred、失败与重试状态写回 wake run |
+| `agent_wake_store.py` | CC 和 GPT 主动唤醒的 Haven 持久控制面：在 `gateway_state.db` 中维护 profile/session/lane 级 schedule、总开关、分项开关、缓存保活、闹钟、沉默和随机时钟、最多 5 条 `agent_wake_alarms` 及最早闹钟镜像、版本 CAS、到期 claim、可恢复 lease 与幂等 wake run；只负责持久契约，不执行模型 turn |
+| `agent_wake_scheduler.py` | CC 和 GPT 主动唤醒的 30 秒持久调度桥：领取 Haven due schedule，以独立 Bearer callback 调用 Dashboard 后台 runner，并把完成、deferred、失败与重试状态写回 wake run |
 | `bark_notifications.py` | profile 级 Bark 私密配置、持久 notification outbox 与独立发送 worker；按已保存 `display_segments` 顺序推送；`delivery=quiet` 所有段 passive，loud / 缺省 / 非法值首段 active、后续 passive，支持幂等、lease、失败重试、重启恢复、deep link、正文隐藏和 AES-128-CBC 加密 |
 | `prompt_store.py` | 四类产品 Prompt 覆盖持久化：按 profile 保存 `analyze`、`merge`、`daily_review`、`weekly_journey` 用户版本、revision 与更新时间；代码默认仍是系统真源 |
-| `automation_store.py` | 通用自动化 SQLite 控制面：持久 schedule、逐任务 API/Pro 选择、实际 execution、run、candidate，兼容旧库重复迁移；候选 revision CAS、批准冻结、执行状态和任务 lease 与普通记忆桶隔离 |
-| `automation_model_runner.py` | 仅为 `daily_review` / `weekly_journey` 按 Haven 持久选择调用既有 API client 或 Dashboard Claude Pro runner；Pro 入口缺失、额度/登录/网络失败均原样失败，不自动 fallback |
+| `automation_store.py` | 通用自动化 SQLite 控制面：持久 schedule、逐任务执行方式和模型选择、实际 execution、run、candidate，兼容旧库重复迁移；候选 revision CAS、批准冻结、执行状态和任务 lease 与普通记忆桶隔离 |
+| `automation_model_runner.py` | `daily_review` / `weekly_journey` 可用既有 API 或 Dashboard Claude Pro runner。日回顾（含手动切片共用的路由）也可选 `gpt_subscription`，通过现有 Gateway responses 接口发独立纯文本请求，使用模型默认推理力度，只接受完整结果，不带工具或聊天窗口，不自动换线 |
 | `automation_scheduler.py` | 日回顾与 weekly journey 的香港时区分钟级调度规则：固定 04:00 日界线、下次运行计算、连续轨迹截止游标和可编辑时间校验 |
 | `automation_executor.py` | 人工批准候选的白名单执行器；当前只注册 `weekly_journey`，负责冲突校验、批准稿 hash、派生 operation ID、重复确认回放、两步切换恢复及确认完成时原子推进轨迹游标 |
 | `journey_weekly_engine.py` | 每周触发的 journey 只读输入聚合与严格三类候选生成；从已确认截止日下一天连续读取到最近完整 OB 日，积压单次最多 31 天，读取开放阶段、日回顾、新桶/独立 feel/旧桶 feel 年轮并排除旧日印象/关系天气 feel |
@@ -72,7 +72,7 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | `repair_raw_archive_thinking.py` | 历史档案正文/thinking 一次性幂等修复；默认 dry-run，只更新正文或 thinking 确有差异的消息；`--apply` 使用整批事务从 Haven 私密归档回填并重建正文哈希/FTS，异常时整批回滚 |
 | `recall_policy.py` | 召回策略（none/explicit/contextual 必要性、vague 闸、相对日期、分词整词判断） |
 | `reflection_engine.py` | 反思/日印象引擎 |
-| `daily_review_engine.py` | 默认每日 04:30 按协作者生成第一人称日回顾；D 日材料固定为 D 日 04:00–D+1 日 04:00，安全字符预算内直接使用全部可见正文，超预算才按工作窗口压缩较早轮次并保留每窗最近原文；连续性参考仍为 D-2、D-1 两条日回顾，可由逐任务 router 选择 API 或 Pro，结果不进记忆桶 |
+| `daily_review_engine.py` | 默认每日 04:30 按协作者生成第一人称日回顾；D 日材料固定为 D 日 04:00–D+1 日 04:00，安全字符预算内直接使用全部可见正文，超预算才按工作窗口压缩较早轮次并保留每窗最近原文；连续性参考仍为 D-2、D-1 两条日回顾，可由逐任务 router 选择 API、Pro 或 GPT 订阅，结果不进记忆桶 |
 | `persona_engine.py` / `portrait_engine.py` | 用户画像（persona 状态 + 画像生成） |
 | `memory_*.py` | 记忆分层：layers/nodes/edges/metadata/moments/diffusion/relevance/write_gate |
 | `device_event_store.py` | 手机 App 原始事件 SQLite（14 天保留、event_id 去重）、纯函数会话推导与单行 digest；MCP `device_activity` 查询（「现在」一行 + 相邻同 App 碎段合并后最多 8 段明细 + 凌晨 4 点日界线的今日合计） |
@@ -197,13 +197,17 @@ POST /auth/login  { password } → set-cookie
 
 ### GPT 订阅授权与传输（Gateway）
 
+模型目录（2026-12-20）：仅内部 GET models 的 `purpose=chat` 允许使用 Gateway 进程内 30 秒缓存，Brain 代理只透传此白名单提示。按服务端 profile 隔离，最多保留 64 份非空成功目录，只复用模型元数据。授权文件或密钥文件版本变化、缺失、切号、断开及异常时不复用；查询期间版本变化不写入。普通 GET models 强制刷新。模型生成与订阅鉴权保持原路径。
+
 以下均只接受 Gateway Bearer；浏览器 Cookie 无效。profile 只取 Gateway 当前 persona 的 `profile_id`，不接受客户端指定 profile。HTTP 不提供令牌导入或读取；连接状态和模型列表均 `Cache-Control: no-store`。
 
 **默认WS全量传输**：所有GPT聊天窗口及主动唤醒统一使用WS，无需配置profile/session名单，也无需为此关闭主动唤醒；旧名单变量不再读取。仅在明确配置HTTP手动回退时使用旧传输，配置唯一维护在[ENV_VARS](../ENV_VARS.md#GPT-订阅聊天gateway可选)。Gateway从存活准入行和未删除conversation_sessions JOIN取得session/persona/is_wake，不能用模型请求自报的身份；is_wake不再决定传输方式，同一窗口的前台与唤醒请求复用相同worker身份。外部responses契约不增加transport、session或凭据字段，Brain与浏览器的SSE保持原样。
 
 WS 模式每窗/profile/persona 保留独立 Node worker，同一 worker 只处理一个命令；request_id/step 的现有准入之外，私有管道另以随机 command_id 绑定全部事件、audit_ack 和 cancel，旧命令事件导致连接作废。Node 复用正常 DevKit 授权/刷新锁，在请求前取得当前访问令牌；认证令牌变化会在下次发送前更换 WS，选择/断开账号关闭该 profile 的空闲 worker 并取消进行中调用。没有独立复制的 OAuth 存储。
 
-最多 8 个 worker；空闲 10 分钟自动回收，worker 或 WS 达 55 分钟在下一请求准备时重建。满额只能回收空闲连接，全部忙碌时拒绝。新请求可以全量建连；已发出请求无论是否已有首字，断线/超时/取消均不得自动重发或自动改 HTTP；工具和保存未知继续沿既有核对路径。正常终态前不复用，错误/异常/取消销毁 worker；停服沿既有取消/排空流程关闭活动与空闲进程。池、锁和 socket 仅进程内运行态，不建数据库连接状态表，不发送模型请求保活。
+GPT 订阅全量 WebSocket 每次握手都带 `session-id`。Gateway 根据准入记录对应的 profile、窗口和协作者生成窗口摘要，helper 结合实际认证使用的 SIWC 登录档案 ID 派生 UUIDv8。手聊、主动唤醒、工具续接和重连共用该标识。切换账号、窗口、协作者或 profile 会隔离，轮换访问令牌或重启进程不改变标识。标识仅用于握手，不进模型输入、请求正文摘要或会话记录。每条物理连接仍有独立随机 socket_id 用于诊断。跨连接命中无保证，HTTP 路线不变。握手不设置缓存 TTL，用户启用的保活由唤醒调度器执行。
+
+最多 8 个 worker；空闲连接最多保留到 worker 创建满 55 分钟，后续请求不重置总寿命。进行中的请求不被计时器中断，结束后再回收。复用前仍检查 worker 和 WS 的 55 分钟寿命。上游可能提前断开，空闲时限不保证缓存命中。满额只能回收空闲连接，全部忙碌时拒绝。新请求可以全量建连；已发出请求无论是否已有首字，断线/超时/取消均不得自动重发或自动改 HTTP；工具和保存未知继续沿既有核对路径。正常终态前不复用，错误/异常/取消销毁 worker；停服沿既有取消/排空流程关闭活动与空闲进程。池、锁和 socket 仅进程内运行态，不建数据库连接状态表，连接池自身不发送模型请求保活。
 
 `integrations/gpt_subscription/websocket.mjs` 只负责官方 `wss://api.openai.com/v1/responses` 的 response.create、事件校验及白名单元数据。每次完整传入现有模型输入，不带 stream/background/previous_response_id；store=false。原生工具输出仅交回 runner 一次，下一工具步骤仍发送完整输入。响应开始事件为回执，完成事件必须有匹配响应 ID、completed 状态及输出数组；缺失 usage 保持未知，不从发送字节数推算节省。
 
@@ -229,18 +233,19 @@ GET  /api/gpt-subscription/connection    # configured/status/sharing/connection_
 POST /api/gpt-subscription/connection    # {action:"select",connection_id} 或 {action:"disconnect"}
 GET  /api/gpt-subscription/connections   # 当前 Haven profile 内的授权登记列表，不返回个人身份或令牌
 GET  /api/gpt-subscription/models        # {ok,models:[{slug,displayName}]}；按账号当前目录顺序，保留 visibility=list，以及 visibility=hide 的 gpt-5.6-sol/gpt-5.6-terra；不补造目录中缺失的模型
-POST /api/gpt-subscription/responses     # 文字、单张用户图片及命名空间函数续接；下述 SSE 契约
+POST /api/gpt-subscription/responses     # 文字、多轮用户图片及命名空间函数续接；下述 SSE 契约
 POST /api/gpt-subscription/cancel        # {request_id} → {ok,cancel_requested,request_id}
 POST /api/gpt-subscription/work          # 独立工作控制，见「独立 GPT 工作运行时」
 ```
 
 连接状态为 `disconnected | connecting | connected | reauth_required`；另有 `configured`、`login_method=local_ssh_import`、`usage_url`。未配置密钥时 connection GET 返回 `configured:false`，其余请求明确失败，不回退到其他付款线路。`connected` 表示已保存授权；真正使用前在锁内检查并按需刷新。状态中的 `error` 优先于状态标签：密钥/存储问题应修复原文件，不应通过重新登录覆盖。
 
-基本请求正文含 request_id、model、input 和可选 instructions。最多 2000 个输入项、整个正文小于 4 MiB。文字项采用 `{role:"user"|"assistant"|"developer",content:string}`。最多一条 user 消息可使用一组 `[input_text,input_image]`，仅支持解码后不超过 2 MiB 的 JPEG、PNG 或 WebP base64 data URL。Dashboard 可提供含 function 的 namespace tools 和 `include:["reasoning.encrypted_content"]`。续接沿用 request_id，内部 step 为 1–4，并追加前段助手输出和按 call_id 匹配的结果，结果每项最多 8 KiB。这里仅允许受支持的工具输入项，拒绝其他附件、profile、store、conversation 和 previous_response_id。向官方固定 `POST https://api.openai.com/v1/responses` 发 `store:false,stream:true`，不继承环境中的 Platform Key、组织、项目或自定义请求头；HTTP 429 不自动重试。
+基本请求正文含 request_id、model、input 和可选 instructions。最多 2000 个输入项，含图片的完整请求上限 64 MiB，扣除图片 data URL 后仍限 4 MiB。Gateway 按紧凑 JSON 的 UTF-8 字节数校验，两项都预留 1 KiB 用于私有管道。文字项采用 `{role:"user"|"assistant"|"developer",content:string}`。多轮 user 消息可各带一组 `[input_text, ...input_image]`，每组 1–4 张图片。审计中单条 user 消息的字节数上限同步为 16 MiB，只保存摘要。每张仅支持解码后不超过 2 MiB 的 JPEG、PNG 或 WebP base64 data URL。Dashboard 可提供含 function 的 namespace tools 和 `include:["reasoning.encrypted_content"]`。续接沿用 request_id，内部 step 为 1–4，并追加前段助手输出和按 call_id 匹配的结果，结果每项最多 8 KiB。这里仅允许受支持的工具输入项，拒绝其他附件、profile、store、conversation 和 previous_response_id。向官方固定 `POST https://api.openai.com/v1/responses` 发 `store:false,stream:true`，不继承环境中的 Platform Key、组织、项目或自定义请求头；HTTP 429 不自动重试。
 
 Dashboard 使用的 SSE 数据带同名 `type` 和客户端 `request_id`。
 
 - `delta`：`text` 增量。
+- `thinking`：仅请求 `reasoning.summary:"auto"` 时，WS 和 HTTP 只取 `response.reasoning_summary_text.delta` 的公开摘要，按项和分段以双换行分隔，作为独立的 `text` 增量。每次响应最多转发 131072 个 UTF-16 码元，超出部分舍弃，正文继续。无增量则没有此事件。摘要不写入审计，不从完成事件重放。
 - `tool_continuation` 包含已完成响应中续接所需的模型输出，只传服务端内网。Dashboard 确认收到该段完成终态后才执行。审计仅记录是否有续接，原始参数、输出及推理项不写入审计。
 - `completed`：仅在官方 `response.completed` 之后；可有 `responseId`、`requestId`（官方 HTTP 请求标识，与客户端 request_id 区分），`usage` 为实际数字字段 `input_tokens/output_tokens/total_tokens/cached_tokens/reasoning_tokens`，缺失为 null。它不是订阅剩余额度；`limits:null` 不代表 0 或无限。
 - `completed.quotaEvidence`：本次正常 Responses 响应的被动额度证据，`{status:"observed"|"unavailable",snapshots:[]}`；只提取 `x-codex-…-primary/secondary-used-percent/window-minutes/reset-at` 和 `codex.rate_limits` 流事件，排除 API RPM/TPM。每个快照有 `source:"response_headers"|"stream_event"`、`observed_at`、`limit_id`、`scope:"unverified"`、`primary/secondary`（可为 null）；窗口字段为 `used_percent`（0–100 的有限数）、`window_minutes`、`resets_at`（Unix 秒），周期/时间缺失或无效保留 null，不推定 5h/周或恢复。头和流快照分开保留，流内同桶只留最新一条，每来源最多 16 桶，不跨观测补字段。无有效额度时为 unavailable，不等于 0%。不读取/转发原始 headers、Cookie、凭据、正文或任意事件字段，不新增模型请求；helper 和 Python stream 复用完成事件透传，Dashboard 当前忽略此字段。成功完成事件中的候选证据经 Python 字段白名单校验后，以 `quota_evidence` 写入现有 `gpt_chat_requests.audit_json`，沿用 profile/request 隔离与审计删除规则，不新增表。仅保存来源、有效观测时间、桶标识及两个窗口的数字，scope 始终为 unverified；每来源最多 16 桶，同来源同桶整条替换、不跨快照或跨请求补值。无有效候选时记录 unavailable；旧 helper 未带字段则不补记录，错误/取消不生成成功额度证据。不能假定每轮都有数字，也不能由缺失推定 0%、无限或额度恢复。该证据尚不能作为账号总额度、应用限额、模型额度或可用性判定；SIWC 真实返回及与同账号官方页的对应关系仍需验收。公开连接状态继续 `limits:null`。
@@ -343,6 +348,7 @@ POST /api/bucket/{bucket_id}/merge-commit?into={id}      # 确认合并（更新
 ### Gateway / cc 会话持久化
 ```
 GET|PUT|DELETE /gateway/api/cc/agent-wake-prompt
+GET|PUT|DELETE /gateway/api/gpt/agent-wake-prompt
 GET|POST /gateway/api/cc/appearance
        # 跨设备外观配置（theme / background{kind,assetId,intensity,accentMode,accent{h,s}} / glass / font / effects）；未知字段和越界值由 Haven normalize
 GET|POST|DELETE /gateway/api/cc/appearance/background
@@ -351,7 +357,7 @@ POST   /gateway/api/conversation/turn
        # 兼容旧写入；携带 request_id + expected_last_round_id + persona_id 时
        # 使用原子 compare-and-append，并可同轮绑定附件、wake/silence schedule、usage/cache 与活动时间
 GET|PATCH|POST /gateway/api/conversation/agent-wake
-       # 读取/CAS 修改窗口 lane 的 wake 控制面，schedule 返回按 at 升序的 alarms [{alarm_id, at, reason}]；PATCH next_agent_wake_at 空值清空闹钟、非空替换为一条；POST accept_user 原子取消尚未触发的 silence timer 并返回现有 alarms
+       # 读取/CAS 修改窗口 lane 的 wake_enabled、wake_mcp_enabled、keepalive_* 及各类唤醒设置，schedule 返回按 at 升序的 alarms [{alarm_id, at, reason}]；PATCH next_agent_wake_at 空值清空闹钟、非空替换为一条；POST accept_user 原子取消尚未触发的 silence timer 并返回现有 alarms
 GET|POST|DELETE /gateway/api/conversation/attachment
        # 上传压缩图片、Bearer 私有读取、清除单张或当前窗口全部图片
 GET    /gateway/api/conversation/turn?request_id=
@@ -401,7 +407,7 @@ PATCH /api/journeys/{bucket_id}          # 认证人工纠错；校验唯一 ope
 ```
 GET  /api/automations/status?task_type=weekly_journey|daily_review
 PATCH /api/automations/schedule                    # 持久调整 weekly journey 启停/星期/时分/协作者/已梳理截止日
-PATCH /api/automations/execution                   # 分别保存 daily_review / weekly_journey 的 API/Pro 与 Pro 模型
+PATCH /api/automations/execution                   # 日回顾与周轨迹分别保存 API/Pro，日回顾还可选 gpt_subscription 与对应模型
 POST /api/automations/weekly-journey/run       # 手动生成 pending 候选；不写 journey
 GET  /api/automations/candidates?task_type=weekly_journey&status=pending
 GET  /api/automations/candidates/{candidate_id}
@@ -547,7 +553,7 @@ frontmatter 的 `related` 是手工关联字段，`state/memory_edges.jsonl` 是
 
 GPT 工作窗口的请求互斥、原生线程映射、审批与保存恢复见[独立 GPT 工作运行时](#独立-gpt-工作运行时)。
 
-GPT 主动唤醒在 `gateway_state.db` 的 `agent_wake_schedules` 中用 `gpt_subscription` 线路按 profile 和窗口保存。复用原有闹钟、对话沉默检查、Followup、时间策略及通知事务。前台受理新用户发送时清除上一轮对话沉默和 Followup，成功保存可采样新的对话沉默。开关默认关闭，两档小时数默认 2 与 6。当天的两个随机时间与已使用状态按北京时间持久化。受理新用户发送时取消旧长沉默计时，只有与该请求匹配的 GPT 前台回复成功完成且保存后才建立新锚点。旧记录从下一轮成功回复起算。低频心跳按窗口持久保存配置、下次时间和北京时间每日已受理次数。到点遇附近随机唤醒或模型闹钟则跳过并继续抽下一次；跳过不占当日次数。随机机会在同日冲突时重试，过日丢弃。Haven 将 GPT 请求登记与机会消费放在同一事务，避免进程重启后重复发模型请求。保存唤醒轮次时检查登记仍有效，并在同一事务提交唤醒完成和通知 outbox。
+GPT 主动唤醒在 `gateway_state.db` 的 `agent_wake_schedules` 中用 `gpt_subscription` 线路按 profile 和窗口保存。复用原有闹钟、对话沉默检查、Followup、时间策略及通知事务。前台受理新用户发送时清除上一轮对话沉默和 Followup，成功保存可采样新的对话沉默。开关默认关闭，两档小时数默认 2 与 6。当天的两个随机时间与已使用状态按北京时间持久化。受理新用户发送时取消旧长沉默计时，只有与该请求匹配的 GPT 前台回复成功完成且保存后才建立新锚点。旧记录从下一轮成功回复起算。随机机会在同日冲突时重试，过日丢弃。Haven 将 GPT 请求登记与机会消费放在同一事务，避免进程重启后重复发模型请求。保存唤醒轮次时检查登记仍有效，并在同一事务提交唤醒完成和通知 outbox。
 
 GPT 额度候选证据复用请求审计持久化，字段及未知值边界以本文件 `completed.quotaEvidence` 条目为准，不复用 Claude Pro 额度快照。
 
@@ -555,7 +561,8 @@ GPT 额度候选证据复用请求审计持久化，字段及未知值边界以�
 cc 配置/用户数据由 **Gateway** 持久化到 Haven 数据库，路由注册在 `gateway.py`（~21441 行 `Route()` 列表）：
 ```
 /api/cc/personas      # 协作者（含 dirs/write_dirs 与 selfhost_defaults；密钥硬拦）
-/api/cc/agent-wake-prompt # 唤醒提示词（cc_agent_wake_prompt 单行表）
+/api/cc/agent-wake-prompt # CC 唤醒提示词
+/api/gpt/agent-wake-prompt # GPT 唤醒提示词
 /api/cc/appearance    # 跨设备外观 JSON（cc_appearance_config 表）
 /api/cc/appearance/background  # 当前单张背景图（cc_appearance_background 表）
 /api/cc/upstream      # 上游模型配置（cc_upstream_config 表）
@@ -568,7 +575,7 @@ cc 配置/用户数据由 **Gateway** 持久化到 Haven 数据库，路由注�
 
 窗口 MCP 覆盖存 `conversation_sessions.mcp_overrides TEXT NOT NULL DEFAULT '{}'`，旧库幂等补列，损坏 JSON 读取为空对象。现有 Bearer `/api/conversation/session` GET/PATCH payload 包含 `mcp_overrides`；PATCH 整份替换，仅接受最多 64 项 `^[A-Za-z0-9_-]{1,64}$` key 与布尔值，沿用 profile/persona 隔离和 `expected_state_version` CAS，不更改其他字段。全局默认值由 dashboard 存在既有 `cc_mcp_config` JSON 的 `servers[].defaultInWindows` / `builtInDefaults`（缺省 true），不另建配置表。
 
-唤醒提示词的 `instructions`、`tool_description`、`updated_at` 存 `gateway_state.db` 的 `cc_agent_wake_prompt` 单行表；GET 无自定义时返回 `config: null`，PUT 覆盖，DELETE 删除该行以恢复 Dashboard 默认文本；使用相同 cc Bearer 鉴权，旧库建表可重复执行。
+唤醒提示词的 `instructions`、`tool_description`、`updated_at` 按引擎分别存 `gateway_state.db` 的 `cc_agent_wake_prompt` 和 `gpt_agent_wake_prompt` 单行表，旧 CC 配置保留，GPT 不复制或覆盖 CC；GET 无自定义时返回 `config: null`，PUT 覆盖，DELETE 删除该行以恢复 Dashboard 默认文本；使用相同 cc Bearer 鉴权，旧库建表可重复执行。
 
 外观配置与当前单张背景图存 `gateway_state.db`，不是 Dashboard 本地文件。配置接受 `apricot`（默认）、`sakura`、`mist`、`dusk`、`pearl`、`canopy`、`rain`、`silver` 八主题；旧 `linen` 归一化为 `apricot`。背景接受 gradient/upload/none，另有玻璃参数、标题字体与字号、雨痕模式与强度；upload 只能引用库中当前 asset ID。`font` 保留整体 `scale`（0.85–1.3），并有独立的 `titleScale`、`bodyScale`、`metaScale`（各 0.85–1.4，默认 1）；旧配置缺少三项时自动补默认值。上传限 JPEG/PNG/WebP、5 MB 与 3000 万像素，服务端修正 EXIF 方向并压到最长边 1920px 的 JPEG。删除图片时上传背景配置回到 gradient；旧库建表迁移可重复执行。
 
@@ -578,7 +585,11 @@ GPT 会话选择扩展为 `local_engine_preference="gpt_subscription"`，模型�
 
 自动聊天切片同样使用 `gateway_state.db`，但不进入任何 bucket 表：`conversation_slice_batches` 保存包含合法 0 切片结果的不可变版本批次，`conversation_slices` 保存同一 session/chat day 内连续且不重叠的永久 message ID 范围，`conversation_slice_tasks` 保存任务幂等状态、消息/token/调用预估和运行时间，`conversation_slice_revisions` 用 `BEGIN IMMEDIATE` + expected revision 分配人工重切序号，`conversation_slice_embeddings` 只预留独立 slice embedding 元数据。source hash 使用固定顺序 JSON，仅包含永久 message ID、角色、最终可见正文及已绑定附件 ID/SHA-256；不含 thinking、工具日志、重试或更新时间。批次完整校验后才在单事务替换上一 active；失败保持旧 active。source hash 改变会令旧切片 `source_changed` 并退出 active 读取；排队后 source 改变的任务不会调用模型，会失败并为新快照创建恢复任务。窗口软删除只动态停止切片资格，数据保留；永久删除在同一 profile/session 事务内清理批次、切片、任务、revision 和 embedding。
 
-正式日回顾的定时与手动入口直接调用 `DailyReviewEngine.generate()`，不经过切片联合 JSON。`ConversationSliceEngine.generate_daily_bundle()` 作为未完成能力保留，但不接入正式日界任务；从原文态退出仍只排 `raw_exit`，切片失败仍可排 `slice_recovery`，后台暂不自动消费这两类队列，只有 `/api/conversation-slices` 的人工任务控制会显式运行。历史任务先返回消息数、估算输入 token、预计调用次数及签名，确认签名后只创建 queued 任务，首批最多 14 个真实聊天日。当前仍没有切片关键词/向量召回、召回透镜线路或正式 Context 注入。
+`PATCH /api/automations/execution` 的 daily_review 增加 gpt_subscription，model 必填，沿用 automation_schedules 的 execution_engine / execution_model。weekly_journey 仍仅支持 api / pro。正式日回顾的定时与手动入口直接调用 `DailyReviewEngine.generate()`，不经过切片联合 JSON。`ConversationSliceEngine.generate_daily_bundle()` 作为未完成能力保留，但不接入正式日界任务；从原文态退出仍只排 `raw_exit`，切片失败仍可排 `slice_recovery`，后台暂不自动消费这两类队列，只有 `/api/conversation-slices` 的人工任务控制会显式运行。历史任务先返回消息数、估算输入 token、预计调用次数及签名，确认签名后只创建 queued 任务，首批最多 14 个真实聊天日。当前仍没有切片关键词/向量召回、召回透镜线路或正式 Context 注入。
+
+CC 与 GPT 按 profile、窗口和线路持久化唤醒配置。总开关 `wake_enabled` 默认开，关闭时清空 `due_at` 并使旧领取失效，保留分项设置和闹钟。恢复时按当前各时钟排期，过期闹钟可立即触发。`wake_mcp_enabled` 默认 CC 开、GPT 关。两端的 `long_silence_enabled` 和 `random_wake_enabled` 都默认关。长沉默以标记 `arm_long_silence` 的成功前台回复为锚点，两个时长支持正小数小时。随机每天北京时间抽两次，CC 成功保存消费机会，GPT 在请求登记时消费。
+
+保活 `keepalive_enabled` 默认关。开启后按成功请求的 `cache_refresh_at` 加 `keepalive_minutes`（1–1440，CC 默认 55，GPT 默认 40）计算 `cache_keepalive_deadline`。其他唤醒同时到期时优先执行其他唤醒，保活等待下一次成功刷新。保活走正常后台模型请求，受全局后台轮次限制。按北京时间自然日、每条线路单独计 `keepalive_count`，CC 开始执行或 GPT 登记准入时计一次。`keepalive_daily_limit` 为 1–144，默认 36，达到后顺延至次日。`keepalive_sleep_enabled` 默认关，开启后跳过 `keepalive_sleep_start` 至 `keepalive_sleep_end`（北京时间 HH:mm，默认 03:00–09:00，可跨日，左闭右开）。用户闲置 `keepalive_idle_hours`（1–168，默认 24）后仅暂停保活。旧 GPT 心跳首次迁移沿用开关、间隔下限、当日次数、每日上限（最多 144）及睡眠时段，停用旧独立计时器，缺少刷新时间时等待新请求。
 
 Haven Brain 每 30 秒按持久 `due_at` 领取 wake 任务；成功用户/wake turn 在 Haven 单事务提交消息、活动/cache 时间、turn-local wake 决定和 silence timer。版本、lease 与失败退避由持久状态约束；Dashboard 的协调器、SDK iterator 与恢复流程见 dashboard `docs/reference.md`「cc 数据持久化契约」。
 
@@ -594,8 +605,8 @@ Haven Brain 每 30 秒按持久 `due_at` 领取 wake 任务；成功用户/wake 
 - `frozen_persona_append` 按 `profile_id + session_id` 首次写入后冻结，保存 CC 实际系统提示词追加前缀；Dashboard 重部署或换设备后继续读取原值，窗口永久删除时随 `conversation_sessions` 一起删除。`frozen_persona_append_initialized` 区分“尚未写入”和“已冻结为空串”，旧库迁移可重复执行。
 - `cc_pro_usage_snapshot` 每个 profile 只保留最近一条 Claude Pro 额度快照，新读取覆盖旧值，不按窗口累积；Dashboard 的展示规则见 dashboard `docs/reference.md`「cc 数据持久化契约」。
 - 严格写入用 `request_id` 防重复，用 `expected_last_round_id` 拒绝基于旧历史的跨设备追加；SQLite `BEGIN IMMEDIATE` 内统一分配下一轮。
-- 正常用户 turn 成功写入时在同一事务按窗口配置只采样一次 `conversation_silence_check_at`，并绑定 `silence_source_turn_id` / `silence_policy_version`；幂等重放不重采样。下一条用户消息进入模型前通过独立原子操作取消仍在未来的 timer。Wake turn 不更新 `last_user_activity_at`，只更新 heartbeat/model 活动；cache deadline 仅随调用端已确认 cache read/write 的请求开始时间刷新。
-- 附件先按窗口暂存，严格写入把有序 ID + SHA-256 纳入幂等指纹并在同一事务绑定轮次；图片接受 JPEG/PNG/WebP（压缩后单张不超过 2MB），上传时从文件头保存宽高并按 Anthropic 视觉缩放规则估算 token；文件接受 PDF/DOCX/MD/TXT/CSV（单个不超过 4MB，并保存浏览器提取的受限正文及其完整注入包装估算），每轮两类合计不超过 4 个。私有读取必须经 Bearer 网关，未绑定附件 24 小时后在后续上传时清理；按 `kind=image/file` 分类清除互不影响，文件清除同时擦除解析正文，但已保存 token 估算保留供历史统计。
+- 正常用户 turn 成功写入时在同一事务按窗口配置只采样一次 `conversation_silence_check_at`，并绑定 `silence_source_turn_id` / `silence_policy_version`；幂等重放不重采样。下一条用户消息进入模型前通过独立原子操作取消仍在未来的 timer。Wake turn 不更新 `last_user_activity_at`，只更新 heartbeat/model 活动；CC 以已确认缓存读写的请求开始时间刷新保活，GPT 以调用端提供的成功请求时间刷新，含后台 no-op。
+- GPT 历史和按请求查回时，若 `raw_json.gpt_attachment_ids` 与本轮所绑定的附件 ID 完全一致，则按该顺序返回，否则沿用原顺序。附件先按窗口暂存，严格写入把有序 ID + SHA-256 纳入幂等指纹并在同一事务绑定轮次；图片接受 JPEG/PNG/WebP（压缩后单张不超过 2MB），上传时从文件头保存宽高并按 Anthropic 视觉缩放规则估算 token；文件接受 PDF/DOCX/MD/TXT/CSV（单个不超过 4MB，并保存浏览器提取的受限正文及其完整注入包装估算），每轮两类合计不超过 4 个。私有读取必须经 Bearer 网关，未绑定附件 24 小时后在后续上传时清理；按 `kind=image/file` 分类清除互不影响，文件清除同时擦除解析正文，但已保存 token 估算保留供历史统计。
 - `/api/conversation/turn?request_id=` 可在进程重启或换设备后读回严格写入结果；调用端的校验与结果重放见 dashboard `docs/reference.md`「cc 数据持久化契约」。
 - `cc_overrides_json` 保存当前 CC Pro/API 路由及各自模型、力度、thinking 和 API provider 选择；`cc_lanes_json` 按 `subscription` / `api:<provider_id>` 分别保存 Claude 原生 `cc_session_id`、同一恢复指针的 `context_revision` 与 `seen_round_id`。新 CC 会话编号只能和它对应的 revision 成对更新；本轮未取得编号时只推进游标，不得让新 revision 继续指向旧 transcript。编号真实切换时同时保留 `previous_cc_session_id` / `previous_context_revision` / `previous_seen_round_id` 作为上一已知检查点。`rolling_recovery_commit` 以旧 ID、当前 revision 和 `state_version` 三重 CAS 提交人工恢复指针；Dashboard 的 transcript 写入前置条件见 dashboard `docs/reference.md`「cc 数据持久化契约」。成功后在 lane 写入 `last_body_recovery` 计数，不修改或复制 `conversation_turns`。只有该线路的 CC 轮次严格写入成功才推进自身游标；旧 `cc_seen_round_id` 仅保留兼容。
 - `rolling_context_json` 保存固定窗口/按天滚动策略、时区、日界小时、逐日 `raw/review/omit` 三态，以及钉选桶、日记、最近普通桶、feel、随机高重要度桶的已选 ID；钉选桶另存 `pinned_snapshot`（ID、标题、正文、顺序，空数组有效），桶修改/取消钉选/删除不刷新已保存快照；相同选择但快照变化也递增 revision。Dashboard 的快照捕获、背景层读取与各引擎注入见 dashboard `docs/reference.md`「cc 数据持久化契约」。旧 revision 缺快照时首次模型请求先通过 `rolling_pinned_snapshot` 原子补齐 session 和当前 context_versions JSON：按 profile/session/persona + expected_context_revision 校验、拒绝软删除窗口、首次写入胜出，revision/state_version 不变；这是一次性版本补齐，其后快照冻结。审计仅预览不补齐。旧客户端真实修改配置但不提供快照时使快照失效，在下一请求重新初始化；新客户端保存时提供完整新快照，无数据库新列。每次真实修改递增 `context_revision`，记录当时 `context_turn_watermark`，并以 `previous_strategy`、`previous_day_modes` 标明紧邻上一 revision 的策略和日期模式。首次 fixed→rolling 可同时保存 `allow_fixed_body_restore`。CC lane 写入同轮 revision；Dashboard 的 transcript 迁移与正文恢复规则见 dashboard `docs/reference.md`「cc 数据持久化契约」。滚动模式的桶排除集合同步当前 Context：`created` / `breath` 覆盖所有当前 raw 日，`recalled` 覆盖最新 raw 日与当前 revision 重建后的注入；旧召回被剥离或日期退出 raw 后，若无其他原因则允许再次召回。
@@ -634,7 +645,7 @@ grep -oE "@mcp\.custom_route\(\"[^\"]*\"" server.py
 
 ### GPT 模型能力与力度
 
-订阅模型目录只透传有效的正整数 `context_window/max_output_tokens` 为 `contextWindow/maxOutputTokens`，以及上游声明的支持力度/默认力度；缺失不推断或补固定容量。会话 `gpt_subscription_overrides` 接受独立的 `model/effort`，继续使用现有按 profile/session 隔离的 JSON 持久层，不新增表结构。`reasoning` 请求仅允许有效的 `effort` 并原样纳入真实请求与审计 body hash。审计兼容旧 null 模型容量和新目录容量，应用预算允许未知 null。
+订阅模型目录只透传有效的正整数 `context_window/max_output_tokens` 为 `contextWindow/maxOutputTokens`，以及上游声明的支持力度/默认力度；缺失不推断或补固定容量。会话 `gpt_subscription_overrides` 接受独立的 `model/effort`，继续使用现有按 profile/session 隔离的 JSON 持久层，不新增表结构。`reasoning` 请求允许有效的 `effort` 和/或 `summary:"auto"` 并原样纳入真实请求与审计 body hash。审计兼容旧 null 模型容量和新目录容量，应用预算允许未知 null。
 
 ### 独立 GPT 工作运行时
 
@@ -643,5 +654,7 @@ grep -oE "@mcp\.custom_route\(\"[^\"]*\"" server.py
 `POST /gateway/api/gpt-subscription/work`（Brain 转发到同一个 Gateway）接受 start/status/reply/stop/tool-claim/tool-result；profile 来自既有 Gateway 鉴权上下文，浏览器不能传 proxy、worker scope 或真实授权。普通 responses 路径继续拒绝 work。窗口仍为 `engine=gpt_subscription, mode=work`，内部事件/聊天 raw 明确标记 `runtime=codex_app_server`。不接后台工作和工作唤醒。
 
 Haven 新增 `gpt_work_threads/requests/events/replies` 四表，迁移可重入；请求 ID 同 profile 永久幂等，fingerprint 冲突拒绝，同窗与普通 GPT 准入互斥。native thread/rollout 保存在 worker 专用卷，Haven 只保存映射和控制事实；唯一用户可见聊天仍严格写入 conversation_turns。已登记原生工作窗口不能原位切引擎或模式。
+
+每个新请求（含连续下一轮）先关闭旧原生进程、重新绑定授权租约；已有映射走 thread/resume，再 turn/start。仅查询进行中请求不重新派发。同轮工具续接共享 CacheGate，跨轮从同 profile/session 的已完成非预热推理数恢复热缓存保护。只有预热时保留证据，生成用量仍为未知。原生 declined 工具保存为拒绝错误。
 
 恢复从持久 journal cursor 和原生 thread/resume/read 核对，不重新 turn/start；副作用未知保持 unknown，保存重试只写 Haven。审批 RPC ID、turn ID、item ID 分别保存，单次批准、CAS、过期和撤销生效；账号切换/断开和删除前必须撤销租约并确认停止。停止先取消准备/派发协程，已完成及正在保存的旧请求不得关闭同窗新任务；准备尚未建立 native Thread 时的确认停止仍保存 cancelled。独立推理证据记录真实 WS 请求 hash/usage，不冒充普通聊天 snapshot/body_hash 审计。隔离、配置、验收与回退见 [worker README](../integrations/codex_worker/README.md)。

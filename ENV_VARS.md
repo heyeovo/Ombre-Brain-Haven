@@ -229,6 +229,7 @@ Webhook 推送格式（JSON）：
 | `WORK_ACCEPTANCE_AUTHORIZATION` | 无，缺失拒绝启动 | 本批明确授权的非秘密标识；仅验收预算 preloader 使用，不代表可自行申请新额度 |
 | `WORK_ACCEPTANCE_LEDGER` | 无 | 独立预算账本绝对路径；新批次独占创建，不能指向或重置旧实验账本 |
 | `WORK_ACCEPTANCE_TOKENIZER` | 无 | 临时安装的 js-tiktoken 模块绝对路径；发送前取 o200k_base/cl100k_base 较大估算并留额外余量 |
+| `WORK_ACCEPTANCE_PROBE` | 未设置 | 仅隔离验收代理显式设 `1`，新账本最多 4 次上游请求（含预热）、累计输入估算限 50000、输出达到 1000 后禁止下一次。不可续批，输出阈值不能截断在途请求。 |
 | `WORK_ACCEPTANCE_RESUME` | 未设置 | 仅显式设 `1` 才允许接续同一授权下已正常关闭、无未确认请求且未达上限的本批账本；保留累计计数与证据。缓存停止、未知请求、预算耗尽一律不能接续，不扩大或重置预算 |
 
 验收 preloader 通过 Node 的 `--import` 只加载到临时模型代理，生产启动不使用它。批准批次的具体上限、任务和是否已消耗以当前 handoff 为准；测试脚本不会自动延长授权。

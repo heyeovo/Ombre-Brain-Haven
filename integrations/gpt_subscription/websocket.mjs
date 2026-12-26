@@ -1,7 +1,7 @@
 // Connection-local, full-input transport. No retry, history retention or OAuth storage.
 import { createHash, randomUUID } from 'node:crypto';
 import { apiError, ChatGPTError } from './vendor/dist/errors.js';
-import { cacheEvidence, quotaEvent } from './vendor/dist/responses.js';
+import { cacheEvidence, quotaEvent, summaryStream } from './vendor/dist/responses.js';
 
 const canonical = value => Array.isArray(value) ? `[${value.map(canonical).join(',')}]`
   : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`
@@ -9,6 +9,19 @@ const canonical = value => Array.isArray(value) ? `[${value.map(canonical).join(
 const digest = value => createHash('sha256').update(canonical(value)).digest('hex');
 const fail = (code, message) => new ChatGPTError(code, message, false);
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
+
+// UUIDv8 derived from a server-only window digest and the authenticated SIWC profile.
+// Stable across access-token rotation, worker eviction and process restarts.
+function sessionId(scope, profileId) {
+  if (!/^[a-f0-9]{64}$/.test(scope ?? '') || typeof profileId !== 'string' || !profileId) {
+    throw fail('invalid_profile', '缺少 GPT 连接的窗口或账号身份。');
+  }
+  const bytes = createHash('sha256').update(JSON.stringify(['haven-gpt-ws-v1', scope, profileId])).digest();
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.subarray(0, 16).toString('hex');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 
 export class FullInputWebSocket {
   constructor({ socketFactory = (url, options) => new WebSocket(url, options), now = Date.now } = {}) {
@@ -24,15 +37,16 @@ export class FullInputWebSocket {
     const socket = this.socket;
     this.socket = null;
     this.token = undefined;
+    this.sessionId = undefined;
     if (this.active) this.active.reject(fail('transport_interrupted', 'GPT 连接中断；本次请求不会自动重发。'));
     try { socket?.close(); } catch { /* already closed */ }
   }
 
-  async connect(token, signal) {
-    if (this.socket?.readyState === 1 && this.token === token && this.now() - this.openedAt < 55 * 60_000) return;
+  async connect(token, signal, session) {
+    if (this.socket?.readyState === 1 && this.token === token && this.sessionId === session && this.now() - this.openedAt < 55 * 60_000) return;
     this.close();
     signal.throwIfAborted();
-    const socket = this.socketFactory('wss://api.openai.com/v1/responses', { headers: { Authorization: `Bearer ${token}` } });
+    const socket = this.socketFactory('wss://api.openai.com/v1/responses', { headers: { Authorization: `Bearer ${token}`, 'session-id': session } });
     this.socket = socket;
     this.connecting = true;
     const invalidate = () => {
@@ -74,6 +88,7 @@ export class FullInputWebSocket {
       if (this.socket !== socket || socket.readyState !== 1) throw fail('network_error', 'GPT WebSocket 连接已关闭。');
       this.token = token;
       this.openedAt = this.now();
+      this.sessionId = session;
       this.socketId = randomUUID().replaceAll('-', '');
     } catch (error) { this.close(); throw error; }
     finally { this.connecting = false; }
@@ -96,7 +111,7 @@ export class FullInputWebSocket {
     const wire = { type: 'response.create', ...full };
     this.busy = true;
     try {
-      await this.connect(token, signal);
+      await this.connect(token, signal, sessionId(options.windowScope, options.expectedProfileId));
       await options.onRequest({ body_hash: digest(body), transportEvidence: {
         version: 1, mode: 'websocket_full', wire_hash: digest(wire), socket_id: this.socketId,
       } });
@@ -105,6 +120,7 @@ export class FullInputWebSocket {
       if (!socket || socket.readyState !== 1) throw fail('transport_interrupted', 'GPT 连接在发送前关闭。');
       return await new Promise((resolve, reject) => {
         let text = '', responseId, settled = false;
+        const summary = summaryStream(options);
         const quotas = new Map();
         const cleanup = () => { signal.removeEventListener('abort', aborted); this.active = null; };
         const finish = (error, value) => {
@@ -128,9 +144,11 @@ export class FullInputWebSocket {
             responseId = id;
             options.onReceipt?.({});
           }
-          if (event.type === 'response.output_text.delta' || event.type === 'response.completed') {
+          if (event.type === 'response.output_text.delta' || event.type === 'response.completed' ||
+              event.type === 'response.reasoning_summary_text.delta') {
             if (!responseId) throw fail('invalid_stream', 'GPT 缺少响应开始回执。');
           }
+          summary(event);
           if (event.type === 'response.output_text.delta') {
             if (typeof event.delta !== 'string') throw fail('invalid_stream', 'GPT 文字事件无效。');
             text += event.delta;

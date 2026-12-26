@@ -9,6 +9,19 @@ const request = (options = {}) => streamResponse('synthetic-oauth-token', {
 }, new AbortController().signal);
 const sse = wire => new Response(wire, { headers: { 'content-type': 'text/event-stream', 'x-request-id': 'req_test' } });
 
+test('summary without effort is bounded independently of the answer over HTTP', async t => {
+  const reasoning = { summary: 'auto' };
+  const summary = { type: 'response.reasoning_summary_text.delta', delta: 'a'.repeat(131071) + '😀' };
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body).reasoning, reasoning);
+    return sse(frame(summary) + frame({ ...summary, delta: 'overflow' }) +
+      frame({ type: 'response.output_text.delta', delta: 'answer' }) + frame(completed));
+  });
+  const summaries = [];
+  assert.deepEqual(await request({ reasoning, onThinking: text => summaries.push(text) }), { text: 'answer' });
+  assert.deepEqual(summaries, ['a'.repeat(131071)]);
+});
+
 test('function calls and encrypted reasoning can be replayed with a matching tool result', async (t) => {
   const tools = [{ type: 'namespace', name: 'fixture', description: 'Test fixture', tools: [{
     type: 'function', name: 'read', description: 'Read one fixture', parameters: { type: 'object' }, strict: false,

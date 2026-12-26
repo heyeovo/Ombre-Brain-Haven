@@ -94,6 +94,11 @@ class GPTSubscriptionProxyTest(unittest.IsolatedAsyncioTestCase):
     def path(self, operation):
         return f"/gateway/api/gpt-subscription/{operation}"
 
+    async def test_chat_catalog_only_forwards_allowlisted_hint(self):
+        response = await self.client.get(self.path("models") + "?purpose=chat&profile_id=ignored")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.calls[-1]["query"], "purpose=chat")
+
     async def test_state_models_management_admission_and_cancel_reach_owner(self):
         for method, operation in [("GET", "connection"), ("POST", "connection"),
                 ("GET", "connections"), ("GET", "models"), ("POST", "chat-requests"), ("POST", "cancel")]:
@@ -133,6 +138,15 @@ class GPTSubscriptionProxyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post(self.path("chat-requests"), content=b"x" * 4097)).status_code, 413)
         self.assertEqual((await self.client.post(self.path("responses"), content=b"x" * (4 * 1024 * 1024 + 1))).status_code, 413)
         self.assertEqual(self.calls, [])
+
+    async def test_large_image_group_forwarded_unchanged(self):
+        self.release.set()
+        image = {"type": "input_image", "image_url": "data:image/webp;base64," + "AAAA" * 300000, "detail": "auto"}
+        content = [{"type": "input_text", "text": "pictures"}] + [image] * 4
+        body = json.dumps({"model": "test", "request_id": "test", "input": [{"role": "user", "content": content}]}).encode()
+        response = await self.client.post(self.path("responses"), content=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.calls[0]["body"], body)
 
     async def test_missing_or_failed_gateway_has_safe_errors_without_fallback(self):
         for url, status in [("", 503), ("http://127.0.0.1:1/api/config", 502),

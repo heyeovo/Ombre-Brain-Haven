@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -24,8 +25,8 @@ class Worker:
 
 class GPTWebSocketWorkers:
     MAX_WORKERS = 8
-    IDLE_SECONDS = 600
-    LIFETIME_SECONDS = 3300
+    LIFETIME_SECONDS = 55 * 60
+    IDLE_SECONDS = LIFETIME_SECONDS
 
     def __init__(self, service):
         self.service = service
@@ -79,7 +80,11 @@ class GPTWebSocketWorkers:
         if worker.timer:
             worker.timer.cancel()
         self.workers[key] = worker
-        command = {**command, "persistent": True, "transport": "websocket_full", "command_id": worker.command_id}
+        # Only the admitted server-side profile/session/persona tuple defines this scope.
+        # Keep it out of request JSON, audit receipts and process arguments.
+        scope = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
+        command = {**command, "persistent": True, "transport": "websocket_full",
+                   "command_id": worker.command_id, "window_scope": scope}
         try:
             for item in stale:
                 await self.discard(item)
@@ -88,7 +93,7 @@ class GPTWebSocketWorkers:
             if worker.process is None:
                 worker.process = await self.service._spawn(key[0], command)
             else:
-                worker.process.stdin.write((json.dumps(command, ensure_ascii=False) + "\n").encode())
+                worker.process.stdin.write((json.dumps(command, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
                 await worker.process.stdin.drain()
             return worker
         except BaseException:
@@ -102,7 +107,9 @@ class GPTWebSocketWorkers:
         worker.busy = False
         worker.last_used = time.monotonic()
         # Timer owns idle workers only. Active stream tasks own all stdout readers.
-        worker.timer = asyncio.get_running_loop().call_later(self.IDLE_SECONDS, self._expire, worker)
+        remaining = self.LIFETIME_SECONDS - (worker.last_used - worker.born)
+        delay = max(0, min(self.IDLE_SECONDS, remaining))
+        worker.timer = asyncio.get_running_loop().call_later(delay, self._expire, worker)
 
     def _expire(self, worker):
         if self.workers.get(worker.key) is worker and not worker.busy:

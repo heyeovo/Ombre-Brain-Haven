@@ -68,3 +68,25 @@ test('cache stop can never be cleared by resuming', () => fixture((b, path) => {
   const gate = {}; b.reserve(gate, {}); b.complete(gate, { ...usage, cache_stop: true });
   assert.throws(() => new AcceptanceBudget(path, () => 1, 'synthetic-test-only', true), /cannot_resume/);
 }));
+
+test('probe compares full prefixes without retaining their content and caps new leases', () => fixture((_, path) => {
+  const b = new AcceptanceBudget(path + '.probe', () => 100, 'synthetic', false, true)
+  const first = {}, next = {}
+  const frame = { instructions: 'private-text', tools: [], prompt_cache_key: 'private-key', input: [1, 2] }
+  try {
+    for (const [gate, body] of [[first, { generate: false }], [first, frame],
+      [first, { previous_response_id: 'private-id' }],
+      [next, { ...frame, prompt_cache_key: 'rotated', input: [1, 3, 4] }]]) {
+      b.reserve(gate, body)
+      b.complete(gate, usage)
+    }
+    const records = b.state.evidence.map(e => e.prefix)
+    assert.deepEqual(records.map(p => p.phase), ['prewarm', 'first', 'same_lease', 'new_lease'])
+    assert.equal(records[2].incremental, true)
+    assert.equal(records[3].common_items, 1)
+    assert.deepEqual(records[3].changed, ['prompt_cache_key'])
+    assert.doesNotMatch(readFileSync(path + '.probe', 'utf8'), /private-|rotated/)
+    assert.throws(() => b.reserve(next, frame), /budget_stop/)
+    assert.throws(() => new AcceptanceBudget(path + '.probe', () => 1, 'synthetic', true), /cannot_resume/)
+  } finally { b.dispose() }
+}))

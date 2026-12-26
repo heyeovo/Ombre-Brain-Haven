@@ -129,6 +129,19 @@ class GPTChatContracts(unittest.TestCase):
             self.store.commit_conversation_turn(**{**arguments, "request_id": "another"})
 
 
+    def test_gpt_image_order_survives_reopen_and_request_lookup(self):
+        pictures = [self.store.create_conversation_attachment(
+            profile_id="p", session_id="s", filename="image.png", data=b"\x89PNG\r\n\x1a\n") for _ in range(4)]
+        ids = [item["id"] for item in sorted(pictures, key=lambda item: (item["created_at"], item["id"]), reverse=True)]
+        self.store.commit_conversation_turn(profile_id="p", session_id="s", persona_id="ombre", request_id="ordered",
+            expected_last_round_id=0, user_text="", assistant_text="", source="gpt_subscription",
+            attachment_ids=ids, raw_json=json.dumps({"gpt_attachment_ids": ids}))
+        self.store = GatewayStateStore(self.path)
+        turn = self.store.get_conversation_turn_by_request_id(profile_id="p", request_id="ordered")
+        history = self.store.list_conversation_turns_by_session(profile_id="p", session_id="s")
+        for result in (turn, history[0]):
+            self.assertEqual([item["id"] for item in result["attachments"]], ids)
+
     def test_image_only_gpt_turn_reopens_and_replays_existing_attachment_binding(self):
         image = self.store.create_conversation_attachment(
             profile_id="p", session_id="s", filename="image.png", data=b"\x89PNG\r\n\x1a\n")

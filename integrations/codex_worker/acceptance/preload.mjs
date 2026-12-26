@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const { getEncoding } = require(tokenizer);
 const encoders = [getEncoding('o200k_base'), getEncoding('cl100k_base')];
 const budget = new AcceptanceBudget(path, text => Math.max(...encoders.map(e => e.encode(text, [], []).length)), authorization,
-  process.env.WORK_ACCEPTANCE_RESUME === '1');
+  process.env.WORK_ACCEPTANCE_RESUME === '1', process.env.WORK_ACCEPTANCE_PROBE === '1');
 const admit = CacheGate.prototype.admit;
 const observe = CacheGate.prototype.observe;
 CacheGate.prototype.admit = function(body) {

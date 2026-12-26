@@ -7,6 +7,7 @@ globalThis.WebSocket = class extends EventTarget {
   constructor(url, options) {
     super();
     if (url !== 'wss://api.openai.com/v1/responses' || !options.headers.Authorization.startsWith('Bearer access-')) throw new Error('invalid synthetic connection');
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(options.headers['session-id'])) throw new Error('missing session header');
     queueMicrotask(() => { if(this.readyState===0){this.readyState=1;this.dispatchEvent(new Event('open'));} });
   }
   send(raw) {

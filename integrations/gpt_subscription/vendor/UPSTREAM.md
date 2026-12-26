@@ -49,7 +49,13 @@ Haven modifications (2026-11-17):
   durable-ack regression also checks completion propagation and pre-HTTP cancellation.
   Upstream vendor tests remain unchanged.
 
-Haven modifications (single-image input):
-- `src/types.ts` and `src/responses.ts` accept a single inline user image;
-  `../test/contracts.test.mjs` verifies the wire shape and rejects multiple images.
+Haven modifications (2026-12-20):
+- After verifying the expected profile, pass the authenticated profile ID to the
+  internal WebSocket adapter for a stable pseudonymous session header. No change
+  to HTTP payloads or the credential store. Covered by ../test/contracts.test.mjs
+  and ../test/websocket.test.mjs.
+
+Haven modifications (multi-image input):
+- `src/types.ts` and `src/responses.ts` accept up to four inline images per user message across turns;
+  `../test/contracts.test.mjs` verifies the wire shape and rejects a fifth image in a message.
   Upstream tests remain unchanged.

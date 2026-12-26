@@ -12,11 +12,14 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
+import time
 from pathlib import Path
 from typing import AsyncIterator
 
 HELPER = Path(__file__).resolve().parent / "integrations" / "gpt_subscription" / "helper.mjs"
-MAX_BODY_BYTES = 4 * 1024 * 1024
+MAX_TEXT_BYTES = 4 * 1024 * 1024
+MAX_BODY_BYTES = 64 * 1024 * 1024
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
 TERMINAL = {"completed", "error"}
 REAUTH_CODES = {
@@ -50,7 +53,10 @@ def validate_request(body: object) -> dict:
         raise GPTSubscriptionError("invalid_request", "GPT 请求包含不受支持的字段。", 400)
     if "reasoning" in body:
         reasoning = body["reasoning"]
-        if (not isinstance(reasoning, dict) or set(reasoning) != {"effort"} or not isinstance(reasoning["effort"], str)
+        if (not isinstance(reasoning, dict) or not reasoning or set(reasoning) - {"effort", "summary"}
+                or reasoning.get("summary", "auto") != "auto"):
+            raise GPTSubscriptionError("invalid_request", "GPT reasoning 选项无效。", 400)
+        if "effort" in reasoning and (not isinstance(reasoning["effort"], str)
                 or reasoning["effort"] not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}):
             raise GPTSubscriptionError("invalid_request", "GPT reasoning effort 无效。", 400)
     request_id = body.get("request_id")
@@ -73,34 +79,37 @@ def validate_request(body: object) -> dict:
         raise GPTSubscriptionError("invalid_request", "工具选项需要工具定义。", 400)
     if "tool_choice" in body and (not step or body["tool_choice"] != "none"):
         raise GPTSubscriptionError("invalid_request", "GPT 工具选择无效。", 400)
-    has_image = False
+    image_bytes = 0
     for message in messages:
         if step and valid_tool_input(message):
             continue
         if (not isinstance(message, dict) or set(message) != {"role", "content"}
                 or message["role"] not in ("user", "assistant", "developer")):
-            raise GPTSubscriptionError("unsupported_capability", "只接受文字和一张用户图片。", 400)
+            raise GPTSubscriptionError("unsupported_capability", "每条用户消息可附 1 至 4 张图片。", 400)
         content = message["content"]
         if isinstance(content, str):
             continue
-        if (has_image or message["role"] != "user" or not isinstance(content, list) or len(content) != 2
+        if (message["role"] != "user" or not isinstance(content, list) or not 2 <= len(content) <= 5
                 or not isinstance(content[0], dict) or set(content[0]) != {"type", "text"}
-                or content[0]["type"] != "input_text" or not isinstance(content[0]["text"], str)
-                or not isinstance(content[1], dict) or set(content[1]) != {"type", "image_url", "detail"}
-                or content[1]["type"] != "input_image" or content[1]["detail"] != "auto"):
-            raise GPTSubscriptionError("unsupported_capability", "只接受文字和一张用户图片。", 400)
-        image_url = content[1]["image_url"]
-        if not isinstance(image_url, str):
-            raise GPTSubscriptionError("invalid_request", "图片格式无效。", 400)
-        prefix, _, encoded = image_url.partition(",")
-        if (prefix not in ("data:image/jpeg;base64", "data:image/png;base64", "data:image/webp;base64")
-                or not encoded or len(encoded) % 4 or len(encoded) // 4 * 3 - (len(encoded) - len(encoded.rstrip("="))) > 2 * 1024 * 1024
-                or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", encoded)):
-            raise GPTSubscriptionError("invalid_request", "图片格式无效或超过 2 MB。", 400)
-        has_image = True
+                or content[0]["type"] != "input_text" or not isinstance(content[0]["text"], str)):
+            raise GPTSubscriptionError("unsupported_capability", "每条用户消息可附 1 至 4 张图片。", 400)
+        for picture in content[1:]:
+            if (not isinstance(picture, dict) or set(picture) != {"type", "image_url", "detail"}
+                    or picture["type"] != "input_image" or picture["detail"] != "auto"):
+                raise GPTSubscriptionError("unsupported_capability", "图片内容无效。", 400)
+            image_url = picture["image_url"]
+            if not isinstance(image_url, str):
+                raise GPTSubscriptionError("invalid_request", "图片格式无效。", 400)
+            prefix, _, encoded = image_url.partition(",")
+            if (prefix not in ("data:image/jpeg;base64", "data:image/png;base64", "data:image/webp;base64")
+                    or not encoded or len(encoded) % 4 or len(encoded) // 4 * 3 - (len(encoded) - len(encoded.rstrip("="))) > 2 * 1024 * 1024
+                    or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", encoded)):
+                raise GPTSubscriptionError("invalid_request", "图片格式无效或超过 2 MB。", 400)
+            image_bytes += len(image_url)
     if "instructions" in body and not isinstance(body["instructions"], str):
         raise GPTSubscriptionError("invalid_request", "instructions 必须为文字。", 400)
-    if len(json.dumps(body, ensure_ascii=False).encode()) > MAX_BODY_BYTES - 1024:
+    size = len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode())
+    if size > MAX_BODY_BYTES - 1024 or size - image_bytes > MAX_TEXT_BYTES - 1024:
         raise GPTSubscriptionError("invalid_request", "请求过大，请缩短上下文。", 413)
     return {k: v for k, v in body.items() if k not in {"request_id", "step"}}
 
@@ -162,6 +171,7 @@ class GPTSubscriptionService:
         self._processes: set[asyncio.subprocess.Process] = set()
         self._changing: set[str] = set()
         self._closing = False
+        self._catalogs: dict[str, tuple[float, tuple, dict]] = {}
         from gpt_ws_workers import GPTWebSocketWorkers
         self._ws = GPTWebSocketWorkers(self)
 
@@ -200,7 +210,7 @@ class GPTSubscriptionService:
             raise GPTSubscriptionError("runtime_unavailable", "GPT 授权运行环境无法启动。") from None
         self._processes.add(process)
         try:
-            process.stdin.write((json.dumps(command, ensure_ascii=False) + "\n").encode())
+            process.stdin.write((json.dumps(command, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
             await process.stdin.drain()
         except (OSError, ConnectionError):
             await self._stop(process)
@@ -239,7 +249,7 @@ class GPTSubscriptionService:
         try:
             line = await asyncio.wait_for(process.stdout.readline(), timeout=300)
             event = json.loads(line)
-            if not isinstance(event, dict) or event.get("type") not in {"result", "delta", "request", "receipt", "tool_continuation", *TERMINAL}:
+            if not isinstance(event, dict) or event.get("type") not in {"result", "delta", "thinking", "request", "receipt", "tool_continuation", *TERMINAL}:
                 raise ValueError()
             if event["type"] == "error":
                 event["error"] = public_error(event["error"])
@@ -247,12 +257,46 @@ class GPTSubscriptionService:
         except (ValueError, KeyError, TypeError, asyncio.TimeoutError):
             raise GPTSubscriptionError("transport_interrupted", "GPT 授权进程中断；请检查连接状态后重试。", retryable=True) from None
 
+    def _catalog_revision(self, scope: str) -> tuple | None:
+        # A local import can replace credentials outside this process. Never open
+        # their contents here, or reuse metadata across a changed file or key.
+        if not self.key_file or self._closing:
+            return None
+        stamps = []
+        try:
+            for path in (Path(self.root) / scope / "chatgpt-auth.json", Path(self.key_file)):
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    return None
+                stamps.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        except OSError:
+            return None
+        return tuple(stamps)
+
+    async def model_catalog(self, profile_id: str, *, allow_cached: bool) -> dict:
+        scope = self.scope(profile_id)
+        revision = self._catalog_revision(scope)
+        cached = self._catalogs.get(scope)
+        if (allow_cached and revision and cached and cached[0] > time.monotonic()
+                and cached[1] == revision and profile_id not in self._changing):
+            return cached[2]
+        self._catalogs.pop(scope, None)
+        result = await self.call(profile_id, "models")
+        if (revision and result.get("ok") and not result.get("error")
+                and isinstance(result.get("models"), list) and result["models"]
+                and profile_id not in self._changing and revision == self._catalog_revision(scope)):
+            if len(self._catalogs) >= 64:
+                self._catalogs.pop(next(iter(self._catalogs)))
+            self._catalogs[scope] = (time.monotonic() + 30, revision, {"ok": True, "models": result["models"]})
+        return result
+
     async def call(self, profile_id: str, op: str, **params) -> dict:
         if op not in {"status", "models", "profiles", "select", "disconnect"}:
             raise GPTSubscriptionError("invalid_request", "不支持的授权操作。", 400)
         if op in {"select", "disconnect"}:
             if profile_id in self._changing:
                 raise GPTSubscriptionError("connection_busy", "授权正在变更，请稍后重试。", 409, True)
+            self._catalogs.pop(self.scope(profile_id), None)
             self._changing.add(profile_id)
         process = None
         try:
@@ -318,11 +362,15 @@ class GPTSubscriptionService:
                     raise GPTSubscriptionError('request_mismatch', 'GPT 工作进程响应标识不匹配。')
                 if worker and event['type'] == 'request' and 'transportEvidence' not in event:
                     raise GPTSubscriptionError('audit_mismatch', 'GPT WebSocket 请求缺少载荷审计。')
-                if event["type"] not in {"delta", "request", "receipt", "tool_continuation", *TERMINAL}:
+                if event["type"] not in {"delta", "thinking", "request", "receipt", "tool_continuation", *TERMINAL}:
                     raise GPTSubscriptionError("transport_error", "GPT 回复事件无效。")
                 if audit and ((event['type'] == 'receipt' and not audit_started) or
-                              (event['type'] in {'delta', 'completed', 'tool_continuation'} and not audit_receipt)):
+                              (event['type'] in {'delta', 'thinking', 'completed', 'tool_continuation'} and not audit_receipt)):
                     raise GPTSubscriptionError('audit_sequence_invalid', 'GPT 请求缺少发送或上游回执证据。')
+                if event['type'] == 'thinking':
+                    if request.get('reasoning', {}).get('summary') != 'auto' or not isinstance(event.get('text'), str):
+                        raise GPTSubscriptionError("transport_error", "GPT 摘要事件无效。")
+                    event = {"type": "thinking", "text": event["text"]}
                 if event['type'] in {'request', 'receipt'}:
                     if not audit:
                         raise GPTSubscriptionError('audit_unexpected', 'GPT 审计状态不匹配。')

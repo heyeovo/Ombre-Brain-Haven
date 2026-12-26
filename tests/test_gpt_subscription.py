@@ -42,6 +42,56 @@ class GPTSubscriptionContractTest(unittest.IsolatedAsyncioTestCase):
     def body(self, **changes):
         return {"request_id": "req-1", "model": "test-model", "input": [{"role": "user", "content": "text"}], **changes}
 
+    def test_reasoning_options(self):
+        for value in ({"effort": "medium"}, {"summary": "auto"}, {"effort": "high", "summary": "auto"}):
+            self.assertEqual(validate_request(self.body(reasoning=value))["reasoning"], value)
+        for value in ({}, None, {"summary": "detailed"}, {"summary": None}, {"summary": "auto", "extra": True},
+                      {"effort": [], "summary": "auto"}, {"effort": "bad"}):
+            with self.assertRaises(GPTSubscriptionError):
+                validate_request(self.body(reasoning=value))
+
+    async def test_only_internal_chat_hint_requests_cached_metadata(self):
+        service = SimpleNamespace(model_catalog=AsyncMock(return_value={"ok": True, "models": []}))
+        handler = gateway(service)
+        for query, allowed in ((b"", False), (b"purpose=chat&profile_id=unknown", True)):
+            req = request("models", method="GET")
+            req.scope["query_string"] = query
+            response = await handler.handle_gpt_subscription(req)
+            self.assertEqual(response.status_code, 200)
+            service.model_catalog.assert_awaited_with("trusted-profile", allow_cached=allowed)
+
+    async def test_catalog_reuses_only_live_matching_profile_and_credential_revision(self):
+        with tempfile.TemporaryDirectory() as root:
+            key = Path(root) / "key"
+            key.write_bytes(b"synthetic")
+            service = GPTSubscriptionService(root, key_file=str(key))
+            for profile in ("a", "b"):
+                folder = Path(service.root) / service.scope(profile)
+                folder.mkdir(parents=True)
+                (folder / "chatgpt-auth.json").write_bytes(b"fixture")
+            service.call = AsyncMock(return_value={"ok": True, "models": [{"slug": "demo"}]})
+            async def read(profile="a", cached=True):
+                return await service.model_catalog(profile, allow_cached=cached)
+            await read()
+            await read()
+            self.assertEqual(service.call.await_count, 1)
+            await read("b")
+            await read(cached=False)
+            self.assertEqual(service.call.await_count, 3)
+            auth = Path(service.root) / service.scope("a") / "chatgpt-auth.json"
+            auth.write_bytes(b"replaced fixture")
+            await read()
+            key.write_bytes(b"rotated synthetic key")
+            await read()
+            self.assertEqual(service.call.await_count, 5)
+            scope = service.scope("a")
+            _, revision, data = service._catalogs[scope]
+            service._catalogs[scope] = (0, revision, data)
+            service.call.return_value = {"ok": False}
+            self.assertFalse((await read())["ok"])
+            self.assertFalse((await read())["ok"])
+            self.assertEqual(service.call.await_count, 7)
+
     async def test_no_browser_or_body_override_of_profile_and_no_http_import(self):
         service = SimpleNamespace(key_file="configured", call=AsyncMock(return_value={"ok": True, "status": "connected"}))
         handler = gateway(service)
@@ -78,11 +128,23 @@ class GPTSubscriptionContractTest(unittest.IsolatedAsyncioTestCase):
                 validate_request(self.body(**changes))
         self.assertEqual(validate_request(self.body())["input"][0]["content"], "text")
 
-    async def test_contract_accepts_one_inline_user_image_only(self):
+    async def test_contract_accepts_four_images_per_user_and_multiple_rounds(self):
         picture = {"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U=", "detail": "auto"}
         message = {"role": "user", "content": [{"type": "input_text", "text": "看图"}, picture]}
         self.assertEqual(validate_request(self.body(input=[message]))["input"], [message])
-        for messages in ([message, message], [{**message, "role": "assistant"}],
+        text = message["content"][0]
+        picture = {**picture, "image_url": "data:image/webp;base64," + "AAAA" * 500000}
+        group = {**message, "content": [text] + [picture] * 4}
+        self.assertEqual(validate_request(self.body(input=[message, group]))["input"], [message, group])
+        tools = [{"type": "namespace", "name": "sample", "description": "", "tools": [
+            {"type": "function", "name": "example", "description": "", "parameters": {}, "strict": False}]}]
+        continued = [message, group, {"type": "function_call_output", "call_id": "call", "output": "output"}]
+        self.assertEqual(validate_request(self.body(input=continued, step=1, tools=tools,
+                         include=["reasoning.encrypted_content"]))["input"], continued)
+        self.assertEqual(validate_request(self.body(input=[group] * 8))["input"], [group] * 8)
+        for messages in ([group] * 9, [{**message, "content": [text] + [picture] * 5}],
+                         [message, {"role": "user", "content": "x" * 4194304}],
+                         [{**message, "role": "assistant"}],
                          [{**message, "content": [message["content"][0], {**picture, "image_url": "https://example.test/image"}]}]):
             with self.assertRaises(GPTSubscriptionError):
                 validate_request(self.body(input=messages))

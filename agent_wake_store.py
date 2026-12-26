@@ -54,66 +54,69 @@ def heartbeat_policy(values):
     return {**HEARTBEAT_DEFAULTS, **json.loads(values.get("heartbeat_policy_json") or "{}")}
 
 
-def _next_heartbeat(now, policy):
-    def asleep(instant):
-        local = instant.astimezone(BEIJING).strftime("%H:%M")
-        start, end = policy["sleep_start"], policy["sleep_end"]
-        if start <= end:
-            return start <= local < end
-        return local >= start or local < end
 
-    if not asleep(now):
-        normal = now + timedelta(minutes=random.randint(policy["min_minutes"], policy["max_minutes"]))
-        if not asleep(normal):
-            return _iso(normal)
-    return _iso(now + timedelta(minutes=random.randint(policy["sleep_min_minutes"], policy["sleep_max_minutes"])))
+KEEPALIVE_LIMITS = {"keepalive_minutes": 1440, "keepalive_daily_limit": 144, "keepalive_idle_hours": 168}
+KEEPALIVE_TIMES = {"keepalive_sleep_start", "keepalive_sleep_end"}
+WAKE_FLAGS = {"wake_enabled", "wake_mcp_enabled", "keepalive_sleep_enabled"}
 
 
-def _heartbeat_near_other_wake(conn, run, now, minutes):
-    scope = (run["profile_id"], run["session_id"], GPT_WAKE_LANE)
-    lower = _iso(now - timedelta(minutes=minutes))
-    upper = _iso(now + timedelta(minutes=minutes))
-    if run["random_wake_enabled"] and run["random_wake_day"] == now.astimezone(BEIJING).date().isoformat():
-        for slot in GPT_WAKE_SLOTS[2:]:
-            if not run[f"{slot}_used"] and lower <= run[f"{slot}_at"] <= upper:
-                return True
-    if run["agent_wake_enabled"] and conn.execute("""
-        SELECT 1 FROM agent_wake_alarms
-        WHERE profile_id=? AND session_id=? AND lane_id=? AND at BETWEEN ? AND ?
-        LIMIT 1
-    """, (*scope, lower, upper)).fetchone():
-        return True
-    return conn.execute("""
-        SELECT 1 FROM agent_wake_runs
-        WHERE profile_id=? AND session_id=? AND lane_id=?
-          AND cause IN ('random_wake_first','random_wake_second','agent_schedule')
-          AND status IN ('running','completed','failed') AND started_at BETWEEN ? AND ?
-        LIMIT 1
-    """, (*scope, lower, upper)).fetchone() is not None
+def wake_defaults(values):
+    gpt = values.get("lane_id") == GPT_WAKE_LANE
+    if values.get("keepalive_minutes") is None:
+        values["keepalive_minutes"] = 40 if gpt else 55
+    if values.get("wake_mcp_enabled") is None:
+        values["wake_mcp_enabled"] = not gpt
+    for key in WAKE_FLAGS:
+        values[key] = bool(values.get(key))
+    return values
 
 
-def _advance_heartbeat(conn, values, now):
-    policy = heartbeat_policy(values)
-    local = now.astimezone(BEIJING)
-    day = local.date().isoformat()
-    count = values["heartbeat_count"] if values["heartbeat_day"] == day else 0
-    reached_limit = count >= policy["daily_limit"]
-    allowed = not reached_limit and not _heartbeat_near_other_wake(conn, values, now, policy["avoid_minutes"])
-    count += int(allowed)
-    base = now
-    if count >= policy["daily_limit"]:
-        base = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    values.update(heartbeat_at=_next_heartbeat(base, policy), heartbeat_day=day, heartbeat_count=count)
+def keepalive_deadline(values, earliest=None):
+    """Apply Beijing-day budget and quiet hours to the next cache refresh."""
+    base = values.get("last_cache_refresh_at")
+    if earliest is None:
+        if not base:
+            return ""
+        earliest = datetime.fromisoformat(base) + timedelta(minutes=wake_defaults(values)["keepalive_minutes"])
+    local = earliest.astimezone(BEIJING)
+    if (values["keepalive_day"] == local.date().isoformat()
+            and values["keepalive_count"] >= values["keepalive_daily_limit"]):
+        local = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    if values["keepalive_sleep_enabled"]:
+        start, end = values["keepalive_sleep_start"], values["keepalive_sleep_end"]
+        clock = local.strftime("%H:%M")
+        if start <= clock < end or (start > end and (clock >= start or clock < end)):
+            hour, minute = map(int, end.split(":"))
+            local = (local + timedelta(days=int(clock >= end))).replace(
+                hour=hour, minute=minute, second=0, microsecond=0)
+    return _iso(local)
+
+
+def _idle_limit_reached(values, now):
+    return bool(values["last_user_activity_at"]) and (
+        datetime.fromisoformat(values["last_user_activity_at"]) + timedelta(hours=values["keepalive_idle_hours"]) <= now
+    )
+
+
+def _consume_keepalive(conn, values, now):
+    day = now.astimezone(BEIJING).date().isoformat()
+    count = values["keepalive_count"] if day == values["keepalive_day"] else 0
+    values.update(keepalive_day=day, keepalive_count=count + 1)
+    # GPT admission consumes the opportunity even if generation is interrupted.
+    if values["lane_id"] == GPT_WAKE_LANE:
+        values["cache_keepalive_deadline"] = ""
+    elif count + 1 >= values["keepalive_daily_limit"]:
+        values["cache_keepalive_deadline"] = keepalive_deadline(values, now)
     conn.execute("""
-        UPDATE agent_wake_schedules SET heartbeat_at=?, heartbeat_day=?, heartbeat_count=?, due_at=?
+        UPDATE agent_wake_schedules SET keepalive_day=?, keepalive_count=?, cache_keepalive_deadline=?, due_at=?
         WHERE profile_id=? AND session_id=? AND lane_id=?
-    """, (values["heartbeat_at"], day, count, AgentWakeStore._computed_due_at(values),
-          values["profile_id"], values["session_id"], GPT_WAKE_LANE))
-    return allowed
+    """, (day, count + 1, values["cache_keepalive_deadline"], AgentWakeStore._computed_due_at(values),
+          values["profile_id"], values["session_id"], values["lane_id"]))
 
 
-
-def _gpt_wake_candidates(values: dict[str, Any]) -> dict[str, str]:
+def _wake_candidates(values: dict[str, Any]) -> dict[str, str]:
+    if not values.get("wake_enabled", True):
+        return {}
     candidates = {
         cause: values[field] for cause, field in GPT_LEGACY_WAKE_FIELDS.items()
         if values.get(field) and values.get(
@@ -130,8 +133,9 @@ def _gpt_wake_candidates(values: dict[str, Any]) -> dict[str, str]:
         for cause in GPT_WAKE_SLOTS[2:]:
             if values.get(f"{cause}_at") and not values.get(f"{cause}_used"):
                 candidates[cause] = values[f"{cause}_at"]
-    if values.get("heartbeat_enabled") and values.get("heartbeat_at"):
-        candidates["agent_heartbeat"] = values["heartbeat_at"]
+    if (values.get("keepalive_enabled") and not values.get("keepalive_paused_until_user")
+            and values.get("cache_keepalive_deadline")):
+        candidates["cache_keepalive"] = values["cache_keepalive_deadline"]
     return candidates
 
 
@@ -143,7 +147,7 @@ def record_gpt_wake_user_activity(conn, profile_id, session_id, accepted_at, req
             (profile_id, session_id, lane_id, last_user_activity_at, long_silence_request_id, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(profile_id, session_id, lane_id) DO UPDATE SET
-            last_user_activity_at = excluded.last_user_activity_at,
+            last_user_activity_at = excluded.last_user_activity_at, keepalive_paused_until_user = 0,
             long_silence_request_id = excluded.long_silence_request_id, long_silence_anchor_at = '',
             long_silence_first_used = 0, long_silence_second_used = 0,
             conversation_silence_check_at = '', silence_source_turn_id = 0, silence_policy_version = '',
@@ -175,13 +179,16 @@ def admit_gpt_wake(conn, profile_id, session_id, wake_id, now, expected_state_ve
         return False
     values = dict(run)
     cause = run["cause"]
-    if _gpt_wake_candidates(values).get(cause) != run["run_due"]:
+    if _wake_candidates(values).get(cause) != run["run_due"]:
         return False
     if cause.startswith("random_wake_") and run["random_wake_day"] != now.astimezone(BEIJING).date().isoformat():
         return False
     scope = (profile_id, session_id, GPT_WAKE_LANE)
-    if cause == "agent_heartbeat":
-        return _advance_heartbeat(conn, values, now)
+    if cause == "cache_keepalive":
+        if keepalive_deadline(values, now) > _iso(now) or _idle_limit_reached(values, now):
+            return False
+        _consume_keepalive(conn, values, now)
+        return True
     if cause == "agent_schedule":
         for alarm_id in json.loads(run["fired_alarm_ids"]):
             _delete_alarms(conn, scope, alarm_id)
@@ -219,7 +226,7 @@ def gpt_wake_can_save(conn, profile_id, session_id, wake_id):
     cause = run["cause"]
     if cause in GPT_WAKE_SLOTS:
         return bool(run[f"{cause}_used"])
-    return (cause in GPT_LEGACY_WAKE_FIELDS or cause == "agent_heartbeat") and conn.execute("""
+    return (cause in GPT_LEGACY_WAKE_FIELDS or cause == "cache_keepalive") and conn.execute("""
         SELECT 1 FROM gpt_chat_requests
         WHERE profile_id=? AND session_id=? AND request_id=? AND is_wake=1
     """, (profile_id, session_id, wake_id)).fetchone() is not None
@@ -349,7 +356,7 @@ def initialize_agent_wake_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    upgrade_long_silence_anchor = "long_silence_anchor_at" not in {
+    old_columns = {
         str(row[1]) for row in conn.execute("PRAGMA table_info(agent_wake_schedules)").fetchall()
     }
     _ensure_columns(
@@ -360,6 +367,16 @@ def initialize_agent_wake_schema(conn: sqlite3.Connection) -> None:
             "session_id": "TEXT NOT NULL DEFAULT ''",
             "lane_id": "TEXT NOT NULL DEFAULT ''",
             "keepalive_enabled": "INTEGER NOT NULL DEFAULT 0",
+            "wake_enabled": "INTEGER NOT NULL DEFAULT 1",
+            "wake_mcp_enabled": "INTEGER",
+            "keepalive_minutes": "INTEGER",
+            "keepalive_daily_limit": "INTEGER NOT NULL DEFAULT 36",
+            "keepalive_idle_hours": "INTEGER NOT NULL DEFAULT 24",
+            "keepalive_sleep_enabled": "INTEGER NOT NULL DEFAULT 0",
+            "keepalive_sleep_start": "TEXT NOT NULL DEFAULT '03:00'",
+            "keepalive_sleep_end": "TEXT NOT NULL DEFAULT '09:00'",
+            "keepalive_day": "TEXT NOT NULL DEFAULT ''",
+            "keepalive_count": "INTEGER NOT NULL DEFAULT 0",
             "keepalive_paused_until_user": "INTEGER NOT NULL DEFAULT 0",
             "agent_wake_enabled": "INTEGER NOT NULL DEFAULT 0",
             "conversation_silence_enabled": "INTEGER NOT NULL DEFAULT 0",
@@ -425,6 +442,29 @@ def initialize_agent_wake_schema(conn: sqlite3.Connection) -> None:
         if not _alarm_payloads(conn, scope):
             _insert_alarm(conn, scope, at=row["next_agent_wake_at"], reason=row["wake_reason"])
         _sync_alarm_mirror(conn, scope)
+    if "keepalive_minutes" not in old_columns:
+        for row in conn.execute("SELECT * FROM agent_wake_schedules WHERE lane_id=?", (GPT_WAKE_LANE,)).fetchall():
+            values = dict(row)
+            if not (values["heartbeat_enabled"] or values["heartbeat_at"] or values["heartbeat_policy_json"] != "{}"):
+                continue
+            policy = heartbeat_policy(values)
+            values.update(keepalive_enabled=int(values["heartbeat_enabled"] or values["keepalive_enabled"]),
+                          keepalive_minutes=policy["min_minutes"], keepalive_daily_limit=min(144, policy["daily_limit"]),
+                          keepalive_sleep_enabled=int(policy["sleep_start"] != policy["sleep_end"]),
+                          keepalive_sleep_start=policy["sleep_start"], keepalive_sleep_end=policy["sleep_end"],
+                          keepalive_day=values["heartbeat_day"], keepalive_count=values["heartbeat_count"])
+            values["cache_keepalive_deadline"] = keepalive_deadline(values)
+            values["due_at"] = AgentWakeStore._computed_due_at(values)
+            conn.execute("""
+                UPDATE agent_wake_schedules SET heartbeat_enabled=0, heartbeat_at='',
+                    keepalive_enabled=:keepalive_enabled, keepalive_minutes=:keepalive_minutes,
+                    keepalive_daily_limit=:keepalive_daily_limit, keepalive_sleep_enabled=:keepalive_sleep_enabled,
+                    keepalive_sleep_start=:keepalive_sleep_start, keepalive_sleep_end=:keepalive_sleep_end,
+                    keepalive_day=:keepalive_day, keepalive_count=:keepalive_count,
+                    cache_keepalive_deadline=:cache_keepalive_deadline, due_at=:due_at,
+                    schedule_version=schedule_version+1, lease_owner='', lease_until=''
+                WHERE profile_id=:profile_id AND session_id=:session_id AND lane_id=:lane_id
+            """, values)
     # The switch was introduced after silence timers already existed. Defaulting the
     # new column off must also invalidate those persisted callbacks immediately.
     stale_silence_rows = conn.execute(
@@ -435,15 +475,6 @@ def initialize_agent_wake_schema(conn: sqlite3.Connection) -> None:
     for row in stale_silence_rows:
         values = dict(row)
         values["conversation_silence_check_at"] = ""
-        candidates: list[str] = []
-        if (
-            bool(values.get("keepalive_enabled"))
-            and not bool(values.get("keepalive_paused_until_user"))
-            and str(values.get("cache_keepalive_deadline") or "")
-        ):
-            candidates.append(str(values["cache_keepalive_deadline"]))
-        if bool(values.get("agent_wake_enabled")) and str(values.get("next_agent_wake_at") or ""):
-            candidates.append(str(values["next_agent_wake_at"]))
         conn.execute(
             """UPDATE agent_wake_schedules
                SET conversation_silence_check_at = '', silence_source_turn_id = 0,
@@ -452,12 +483,12 @@ def initialize_agent_wake_schema(conn: sqlite3.Connection) -> None:
                    lease_owner = '', lease_until = '', updated_at = ?
                WHERE profile_id = ? AND session_id = ? AND lane_id = ?""",
             (
-                min(candidates) if candidates else "",
+                AgentWakeStore._computed_due_at(values),
                 _iso(_utc_now(), allow_empty=False),
                 row["profile_id"], row["session_id"], row["lane_id"],
             ),
         )
-    if upgrade_long_silence_anchor:
+    if "long_silence_anchor_at" not in old_columns:
         for row in conn.execute(
             "SELECT * FROM agent_wake_schedules WHERE lane_id=?", (GPT_WAKE_LANE,)
         ).fetchall():
@@ -629,31 +660,13 @@ class AgentWakeStore:
 
     @staticmethod
     def _computed_due_at(values: dict[str, Any]) -> str:
-        if values.get("lane_id") == GPT_WAKE_LANE:
-            return min(_gpt_wake_candidates(values).values(), default="")
-        candidates: list[str] = []
-        if (
-            bool(values.get("keepalive_enabled"))
-            and not bool(values.get("keepalive_paused_until_user"))
-            and str(values.get("cache_keepalive_deadline") or "")
-        ):
-            candidates.append(str(values["cache_keepalive_deadline"]))
-        if bool(values.get("agent_wake_enabled")) and str(values.get("next_agent_wake_at") or ""):
-            candidates.append(str(values["next_agent_wake_at"]))
-        if (
-            bool(values.get("conversation_silence_enabled"))
-            and str(values.get("conversation_silence_check_at") or "")
-        ):
-            candidates.append(str(values["conversation_silence_check_at"]))
-        if bool(values.get("agent_wake_enabled")) and str(values.get("followup_at") or ""):
-            candidates.append(str(values["followup_at"]))
-        return min(candidates) if candidates else ""
+        return min(_wake_candidates(values).values(), default="")
 
     @staticmethod
     def _schedule_payload(row: sqlite3.Row | None) -> dict[str, Any]:
         if row is None:
             return {}
-        payload = dict(row)
+        payload = wake_defaults(dict(row))
         payload["heartbeat_policy"] = heartbeat_policy(payload)
         for key in AgentWakeStore._BOOLEAN_FIELDS | GPT_WAKE_SWITCHES:
             payload[key] = bool(payload.get(key))
@@ -997,32 +1010,26 @@ class AgentWakeStore:
 
     @staticmethod
     def _cause(row: sqlite3.Row) -> str:
-        if row["lane_id"] == GPT_WAKE_LANE:
-            return min(_gpt_wake_candidates(dict(row)).items(), key=lambda item: item[1])[0]
-        due_at = str(row["due_at"] or "")
-        if str(row["followup_at"] or "") == due_at:
-            return "agent_followup"
-        if str(row["conversation_silence_check_at"] or "") == due_at:
-            return "conversation_silence"
-        if str(row["next_agent_wake_at"] or "") == due_at:
-            return "agent_schedule"
-        return "cache_keepalive"
+        return min(_wake_candidates(dict(row)).items(), key=lambda item: item[1])[0]
 
     @staticmethod
-    def _schedule_random_wakes(conn, now: datetime) -> None:
+    def _schedule_random_wakes(conn, now: datetime, gpt_enabled: bool) -> None:
         local_now = now.astimezone(BEIJING)
         day = local_now.date().isoformat()
         end = (local_now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         seconds_left = int((end - local_now).total_seconds())
         if seconds_left < 2:
             return
-        rows = conn.execute("""
+        lane_filter = """(s.lane_id!=? OR EXISTS (
+            SELECT 1 FROM conversation_sessions c
+            WHERE c.profile_id=s.profile_id AND c.session_id=s.session_id
+              AND c.local_engine_preference=s.lane_id AND c.mode='chat' AND COALESCE(c.deleted_at,'')=''
+        ))""" if gpt_enabled else "s.lane_id!=?"
+        rows = conn.execute(f"""
             SELECT s.* FROM agent_wake_schedules s
-            JOIN conversation_sessions c USING (profile_id, session_id)
-            WHERE s.lane_id=? AND s.random_wake_enabled=1 AND s.random_wake_day!=?
-              AND c.local_engine_preference=? AND c.mode='chat' AND COALESCE(c.deleted_at, '')=''
+            WHERE s.wake_enabled=1 AND s.random_wake_enabled=1 AND s.random_wake_day!=? AND {lane_filter}
               AND (s.lease_until='' OR s.lease_until<=?)
-        """, (GPT_WAKE_LANE, day, GPT_WAKE_LANE, _iso(now))).fetchall()
+        """, (day, GPT_WAKE_LANE, _iso(now))).fetchall()
         for row in rows:
             first, second = sorted(random.sample(range(0, seconds_left), 2))
             values = dict(row)
@@ -1038,25 +1045,7 @@ class AgentWakeStore:
                     schedule_version=schedule_version+1
                 WHERE profile_id=? AND session_id=? AND lane_id=?
             """, (day, values["random_wake_first_at"], values["random_wake_second_at"],
-                  AgentWakeStore._computed_due_at(values), row["profile_id"], row["session_id"], GPT_WAKE_LANE))
-
-    @staticmethod
-    def _schedule_heartbeats(conn, now: datetime) -> None:
-        rows = conn.execute("""
-            SELECT s.* FROM agent_wake_schedules s
-            JOIN conversation_sessions c USING (profile_id, session_id)
-            WHERE s.lane_id=? AND s.heartbeat_enabled=1 AND s.heartbeat_at=''
-              AND c.local_engine_preference=? AND c.mode='chat' AND COALESCE(c.deleted_at, '')=''
-              AND (s.lease_until='' OR s.lease_until<=?)
-        """, (GPT_WAKE_LANE, GPT_WAKE_LANE, _iso(now))).fetchall()
-        for row in rows:
-            values = dict(row)
-            values["heartbeat_at"] = _next_heartbeat(now, heartbeat_policy(values))
-            conn.execute("""
-                UPDATE agent_wake_schedules SET heartbeat_at=?, due_at=?
-                WHERE profile_id=? AND session_id=? AND lane_id=?
-            """, (values["heartbeat_at"], AgentWakeStore._computed_due_at(values),
-                  row["profile_id"], row["session_id"], GPT_WAKE_LANE))
+                  AgentWakeStore._computed_due_at(values), row["profile_id"], row["session_id"], row["lane_id"]))
 
     @staticmethod
     def _expire_interrupted_gpt_runs(conn, now_iso: str) -> None:
@@ -1097,37 +1086,41 @@ class AgentWakeStore:
         try:
             conn.execute("BEGIN IMMEDIATE")
             if gpt_enabled:
-                self._schedule_random_wakes(conn, now)
-                self._schedule_heartbeats(conn, now)
                 self._expire_interrupted_gpt_runs(conn, now_iso)
-            inactive_before = _iso(
-                now.astimezone(timezone.utc) - timedelta(hours=24), allow_empty=False
-            )
-            inactive_rows = conn.execute(
-                """
+            self._schedule_random_wakes(conn, now, gpt_enabled)
+            day = now.astimezone(BEIJING).date().isoformat()
+            conn.execute("""UPDATE agent_wake_schedules SET keepalive_count=0, keepalive_day=?
+                WHERE keepalive_count>0 AND keepalive_day<?""", (day, day))
+            for inactive in conn.execute("""
                 SELECT * FROM agent_wake_schedules
-                WHERE keepalive_enabled = 1 AND keepalive_paused_until_user = 0
-                  AND last_user_activity_at != '' AND last_user_activity_at <= ?
-                """,
-                (inactive_before,),
-            ).fetchall()
-            for inactive in inactive_rows:
-                values = {**dict(inactive), "keepalive_paused_until_user": 1}
-                conn.execute(
-                    """
+                WHERE wake_enabled=1 AND keepalive_enabled=1 AND keepalive_paused_until_user=0
+                  AND (lease_until='' OR lease_until<=?)
+                  AND ((last_user_activity_at!=''
+                        AND CAST(strftime('%s',last_user_activity_at) AS INTEGER)+keepalive_idle_hours*3600<=CAST(strftime('%s',?) AS INTEGER))
+                    OR (cache_keepalive_deadline!='' AND cache_keepalive_deadline<=?))
+            """, (now_iso, now_iso, now_iso)).fetchall():
+                values = dict(inactive)
+                if _idle_limit_reached(values, now):
+                    values.update(keepalive_paused_until_user=1, cache_state="cooling")
+                else:
+                    deadline = keepalive_deadline(values, now)
+                    if deadline <= now_iso:
+                        # An already due wake can refresh the same prefix. Prefer it
+                        # even when the scheduler was late and cache expired first.
+                        other = _wake_candidates(values)
+                        other.pop("cache_keepalive", None)
+                        if not other or min(other.values()) > now_iso:
+                            continue
+                        deadline = ""
+                    values["cache_keepalive_deadline"] = deadline
+                values.update(due_at=self._computed_due_at(values), now=now_iso)
+                conn.execute("""
                     UPDATE agent_wake_schedules
-                    SET keepalive_paused_until_user = 1, cache_state = 'cooling', due_at = ?,
-                        schedule_version = schedule_version + 1,
-                        lease_owner = '', lease_until = '', updated_at = ?
-                    WHERE profile_id = ? AND session_id = ? AND lane_id = ?
-                      AND schedule_version = ?
-                    """,
-                    (
-                        self._computed_due_at(values), now_iso,
-                        inactive["profile_id"], inactive["session_id"], inactive["lane_id"],
-                        inactive["schedule_version"],
-                    ),
-                )
+                    SET keepalive_paused_until_user=:keepalive_paused_until_user, cache_state=:cache_state,
+                        cache_keepalive_deadline=:cache_keepalive_deadline, due_at=:due_at,
+                        schedule_version=schedule_version+1, lease_owner='', lease_until='', updated_at=:now
+                    WHERE profile_id=:profile_id AND session_id=:session_id AND lane_id=:lane_id
+                """, values)
             lane_filter = """(lane_id != ? OR EXISTS (
                 SELECT 1 FROM conversation_sessions c
                 WHERE c.profile_id=agent_wake_schedules.profile_id
@@ -1138,7 +1131,7 @@ class AgentWakeStore:
             row = conn.execute(
                 f"""
                 SELECT * FROM agent_wake_schedules
-                WHERE {lane_filter} AND due_at != '' AND due_at <= ?
+                WHERE {lane_filter} AND wake_enabled=1 AND due_at != '' AND due_at <= ?
                   AND consecutive_failures < ?
                   AND (retry_at = '' OR retry_at <= ?)
                   AND (lease_owner = '' OR lease_until = '' OR lease_until <= ?)
@@ -1291,6 +1284,13 @@ class AgentWakeStore:
                 and str(schedule["lease_owner"] or "") == safe_owner
                 and str(run["lease_owner"] or "") == safe_owner
             )
+            if current and run["status"] == "claimed" and run["cause"] == "cache_keepalive":
+                current = (keepalive_deadline(dict(schedule), now_dt) <= now_iso
+                           and not _idle_limit_reached(schedule, now_dt))
+                if not current:
+                    conn.execute("""UPDATE agent_wake_schedules SET lease_owner='', lease_until=''
+                        WHERE profile_id=? AND session_id=? AND lane_id=?""",
+                        (run["profile_id"], run["session_id"], run["lane_id"]))
             if not current:
                 conn.execute(
                     """
@@ -1452,6 +1452,8 @@ class AgentWakeStore:
                 )
             if cursor.rowcount != 1:
                 raise ValueError("agent wake run is not claimable")
+            if run["cause"] == "cache_keepalive" and run["lane_id"] != GPT_WAKE_LANE:
+                _consume_keepalive(conn, dict(schedule), now_dt)
             conn.commit()
             return {"status": "started", "run": self.get_run(str(wake_id)), "used": used + 1, "limit": limit}
         except Exception:

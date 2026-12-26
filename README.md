@@ -131,7 +131,7 @@ Daily Reflection 可根据当天聊天、已有 auto-memory 产物和近期记�
 
 #### 每周关系轨迹候选
 
-Haven 的通用自动化底座以 `state/automations.sqlite` 持久保存日回顾与 `weekly_journey` 的启停、时分、下次运行、运行错误、任务 lease，以及两项任务各自的 API/Claude Pro 选择和实际 execution 记录。香港时区的“OB 日”固定为 04:00–次日 04:00，默认 04:30 生成并归到开始日；weekly journey 默认周一 05:00 触发，但星期只决定频率，不切断内容范围。Dashboard「自动化与状态」可调整两类任务的生成时间与执行方式，weekly journey 还可调整星期、协作者和首次“已梳理至”日期。
+Haven 的通用自动化底座以 `state/automations.sqlite` 持久保存日回顾与 `weekly_journey` 的启停、时分、下次运行、运行错误、任务 lease，以及两项任务各自的执行方式和实际 execution 记录。日回顾和手动对话切片共用 API、Claude Pro 或 GPT 订阅选择。GPT 使用当前共享账号和所选模型，消耗共享额度，失败不切换提供方。每周轨迹仅支持 API 和 Claude Pro。香港时区的“OB 日”固定为 04:00–次日 04:00，默认 04:30 生成并归到开始日；weekly journey 默认周一 05:00 触发，但星期只决定频率，不切断内容范围。Dashboard「自动化与状态」可调整两类任务的生成时间与执行方式，weekly journey 还可调整星期、协作者和首次“已梳理至”日期。
 
 API 路线继续使用 Haven 已有的日回顾模型连接。Claude Pro 路线由 Haven 调度后调用 Dashboard 的受限内部 runner：只接受 `daily_review` / `weekly_journey`、固定 Sonnet/Opus ID、无工具、单并发、一次性 Agent SDK session，OAuth 凭据仍只存在 Dashboard `/home/cc/.claude`。Haven 只保存引擎/模型选择与非秘密运行结果；任何 Pro 额度、OAuth、网络或输出校验失败都会停止并显示，必须由用户人工换线后重试，不做自动 fallback。启用前按 [`ENV_VARS.md`](ENV_VARS.md) 在两端配置 runner URL/共享 token。
 
@@ -284,7 +284,9 @@ Dashboard 可把一个逻辑聊天切换为手动按天滚动：每个聊天日�
 
 cc/selfhost 严格写入可以携带 `request_id`、`expected_last_round_id` 与 `persona_id`：Haven 在同一事务中检查幂等、窗口协作者归属和最后轮次，冲突时拒绝分叉。已提交轮次可通过 `GET /gateway/api/conversation/turn?request_id=...` 读回（含 `raw_json`），用于跨重启、跨设备的持久幂等重放。
 
-CC 主动唤醒复用同一严格写入：可见消息或无正文结果、wake event、按调用顺序的多闹钟操作（每窗口最多 5 条，失败不生效）、usage、cache refresh 和活动时间与轮次原子提交。缓存保活的临时暂停会在下一条用户消息进入模型前解除，也会在 Claude 正式主动消息成功保存时于同一事务解除；no-op、失败和 deferred 不解除，总开关关闭也不会被自动开启。正常用户 turn 成功提交时只采样一次持久 conversation silence timer，幂等重试不重抽；下一条用户消息进入模型前会原子取消仍未触发的 timer。Haven Brain 每 30 秒按持久 `due_at` 原子领取到期任务，通过独立 Bearer callback 调用 Dashboard；Dashboard 取得同一 `SessionTurnCoordinator` 的后台执行权后才原子确认 run 并请求模型。Run、lease、重试和滚动 24 小时上限均保存在 `gateway_state.db`，服务重启不会重新采样或重复已落库的 `wake_id`。
+CC 与 GPT 共用窗口唤醒调度。总开关关闭时保留闹钟与分项设置，恢复后已到期的闹钟可立即执行。缓存保活默认关闭，开启后按成功请求时间排期，调用后台模型并消耗额度，缓存命中没有保证。原 GPT 低频心跳配置迁入保活，缺少刷新时间时等下一次成功请求再排期。长沉默与每日随机唤醒均可单独启用。
+
+CC 主动唤醒复用同一严格写入：可见消息或无正文结果、wake event、按调用顺序的多闹钟操作（每窗口最多 5 条，失败不生效）、usage、cache refresh 和活动时间与轮次原子提交。缓存保活的临时暂停会在下一条用户消息进入模型前解除，也会在正式主动消息成功保存时于同一事务解除；no-op、失败和 deferred 不解除，总开关关闭也不会被自动开启。正常用户 turn 成功提交时只采样一次持久 conversation silence timer，幂等重试不重抽；下一条用户消息进入模型前会原子取消仍未触发的 timer。Haven Brain 每 30 秒按持久 `due_at` 原子领取到期任务，通过独立 Bearer callback 调用 Dashboard；Dashboard 取得同一 `SessionTurnCoordinator` 的后台执行权后才原子确认 run 并请求模型。Run、lease、重试和滚动 24 小时上限均保存在 `gateway_state.db`，服务重启不会重新采样或重复已落库的 `wake_id`。
 
 Bark 是可见 agent wake 成功落库后的服务端副作用，不进入模型 Context，也不是 MCP。当前窗口开启 Bark 后，Haven 在保存正式 `assistant_text` 的同一事务中读取该轮版本化 `display_segments` 并创建持久 outbox；no-op、普通前台回复、模型失败和未落库消息不入队。首段使用正常提醒，后续段使用 passive 提示，默认间隔 1 秒、每轮最多 8 条；超出部分收束为打开会话查看的提示。worker 以持久 lease、唯一幂等键和指数退避保证失败重试及重启恢复，通知失败不回滚聊天。Profile 级 Bark server、device key 与可选 16 字节 AES-128-CBC key 只保存在 `gateway_state.db`，读取接口只返回掩码；点击通知通过 `/cc?session_id=...` 打开对应 Dashboard 窗口。
 
@@ -697,4 +699,4 @@ pytest tests/ -v                       # 详细输出
 
 ### GPT 上下文与力度
 
-GPT 模型目录可返回当前授权线路声明的上下文容量和支持力度；未知值保留未知，不使用固定 12 万作为模型容量。窗口力度保存在现有会话 JSON 中，并通过 `reasoning.effort` 发送；详细字段与兼容规则见 `docs/reference.md`「GPT 模型能力与力度」。
+GPT 模型目录可返回当前授权线路声明的上下文容量和支持力度；未知值保留未知，不使用固定 12 万作为模型容量。Dashboard 手聊可单独请求公开思考摘要，与正文分流；未请求摘要的唤醒沿用原行为。窗口力度保存在现有会话 JSON 中，并通过 `reasoning.effort` 发送；详细字段与兼容规则见 `docs/reference.md`「GPT 模型能力与力度」。

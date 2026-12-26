@@ -31,10 +31,10 @@ def test_routes_auth_validation_and_lifecycle(tmp_path):
     service = SimpleNamespace(gateway_token='secret', state_store=GatewayStateStore(str(tmp_path / 'state.db')))
     service._authorize = lambda header: GatewayService._authorize(service, header)
 
-    async def call(method, body=None, token='secret'):
+    async def call(method, body=None, token='secret', engine='cc'):
         async def receive():
             return {'type': 'http.request', 'body': json.dumps(body).encode()}
-        request = Request({'type': 'http', 'method': method, 'headers': [(b'authorization', f'Bearer {token}'.encode())]}, receive)
+        request = Request({'type': 'http', 'path': f'/api/{engine}/agent-wake-prompt', 'method': method, 'headers': [(b'authorization', f'Bearer {token}'.encode())]}, receive)
         return await GatewayService.handle_cc_agent_wake_prompt(service, request)
 
     async def run():
@@ -46,6 +46,14 @@ def test_routes_auth_validation_and_lifecycle(tmp_path):
         response = await call('PUT', {'instructions': '说明', 'tool_description': '工具'})
         assert response.status_code == 200
         assert json.loads((await call('GET')).body)['config'] == json.loads(response.body)['config']
+        assert json.loads((await call('GET', engine='gpt')).body)['config'] is None
+        gpt = await call('PUT', {'instructions': 'GPT', 'tool_description': '独立'}, engine='gpt')
+        assert gpt.status_code == 200
+        service.state_store = GatewayStateStore(str(tmp_path / 'state.db'))
+        assert json.loads((await call('GET')).body)['config'] == json.loads(response.body)['config']
         assert (await call('DELETE')).status_code == 200
+        assert json.loads((await call('GET', engine='gpt')).body)['config'] == json.loads(gpt.body)['config']
+        assert (await call('DELETE', engine='gpt')).status_code == 200
+        assert json.loads((await call('GET', engine='gpt')).body)['config'] is None
         assert json.loads((await call('GET')).body)['config'] is None
     asyncio.run(run())

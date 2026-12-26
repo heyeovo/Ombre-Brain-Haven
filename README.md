@@ -382,7 +382,7 @@ Gateway首次启动时会把镜像内的基础配置初始化为`/config/config.
 
 上游模型密钥只注入 Gateway 服务；Brain 与 Dashboard 不得接收 `OMBRE_GATEWAY_UPSTREAM_API_KEY` 或各 provider 的真实 key。多 upstream 应通过各自的 `api_key_env` 引用 Gateway 私密环境项。
 
-该栈现承接 VPS Haven 正式流量；Dashboard 通过 Coolify 内网访问 Brain，公网 Remote MCP 入口由 Brain 的 Coolify 域名与 OAuth 配置保护。Zeabur 数据已落后于 VPS，不能把旧 Zeabur 地址作为直接回切目标。
+该栈现承接 VPS Haven 正式流量；Dashboard 通过 Coolify 内网访问 Brain，公网 Remote MCP 入口由 Brain 的 Coolify 域名与专属 API Key 保护。升级前按 [Claude 接入清单](#mcp) 核对专属密钥、内网服务名与代理。Zeabur 数据已落后于 VPS，不能把旧 Zeabur 地址作为直接回切目标。
 
 启用 CC 主动唤醒时，按 [`ENV_VARS.md`](ENV_VARS.md) 同时配置 Brain 的 wake runner URL/共享 token 与 Dashboard 的同名 token；Compose 已把两项透传给 Brain。缺少任一项时 Brain 会保持 scheduler 关闭，不会在内存中创建替代计时器。
 
@@ -441,7 +441,7 @@ OMBRE_DASHBOARD_PASSWORD=...
 
 ### 跑团接入
 
-Brain 的 HTTP 模式在同一端口提供独立 TRPG 服务：言之连接 `/trpg/player/mcp`，DM 连接 `/trpg/dm/mcp`；两套 FastMCP 的 session manager 随 Brain 主 lifespan 启停，使用 stateless streamable-http。独立 token 的配置与容器分发见 [ENV_VARS.md](ENV_VARS.md#跑团-mcpbrain-http-端口)。这些端点不使用 Ombre Brain OAuth。Dashboard 服务端用 Gateway Bearer 调用 `/trpg/api/*`，接口与请求体见 [reference](docs/reference.md#跑团brain独立于记忆系统)。
+Brain 的 HTTP 模式在同一端口提供独立 TRPG 服务：言之连接 `/trpg/player/mcp`，DM 连接 `/trpg/dm/mcp`；两套 FastMCP 的 session manager 随 Brain 主 lifespan 启停，使用 stateless streamable-http。独立 token 的配置与容器分发见 [ENV_VARS.md](ENV_VARS.md#跑团-mcpbrain-http-端口)。这些端点不使用 Claude 公网 MCP 密钥。Dashboard 服务端用 Gateway Bearer 调用 `/trpg/api/*`，接口与请求体见 [reference](docs/reference.md#跑团brain独立于记忆系统)。
 
 跑团数据独立持久化到 `state/trpg.sqlite`，状态目录使用既有 `OMBRE_STATE_DIR` / `config.state_dir`，未指定时用 `<buckets_dir>/../state`。不写记忆桶、聊天归档或召回；每个 profile 同时只绑定一局未结束的局。结束永久保留团录、角色卡、检定与前情提要，局只读且不能删除；模组可软删除，进行中局使用的模组不能删除，已结束档案仍可读取软删除模组。玩家接口通过存储层统一获取过滤后的视图，不返回守秘人原文、GM 备注、另一位玩家的私聊、未公开线索或暗骰日志。DM 仅通过自己的 MCP 搜索/读取模组和修改游戏状态；phase 收尾由 Dashboard 调度器调用带预期 phase 的 CAS 接口。
 
@@ -453,13 +453,14 @@ Brain 的 HTTP 模式在同一端口提供独立 TRPG 服务：言之连接 `/tr
 
 ### MCP
 
-远程模式通常连接：
+Claude App 使用一把专属 API Key 调用 Brain 的现有 MCP 工具，包括记忆读写。持有密钥的客户端拥有这些权限，请仅用于自己的 Claude 连接器。工具用法见[工具说明](docs/Tool%20Guide.md)。
 
-```text
-http(s)://your-host/ombre/mcp
-```
+1. 部署时按[环境变量](ENV_VARS.md#claude-app-公网-mcp-api-key)给 Brain 单独配置新密钥和可信内网主机名。核对 Dashboard 实际使用的直连地址，必要时加入容器完整名称。保留原 HTTPS 域名和 Host，只允许可信反代访问公网入口，禁止公网直达 Brain 端口。不要把共享网络中的不可信容器视为内网客户端。
+2. 在 Claude 的[自定义连接器](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)填原 HTTPS 根地址加 `/mcp`，登录方式选择 **API key**，发送方式选 **Authorization: Bearer**。只粘贴密钥本身，Claude 会添加 Bearer 前缀。不要把密钥写进网址、聊天或工具参数。
+3. 添加后核对工具列表。无需额外授权页或定期重新登录。此前的 OAuth 连接需要重新添加，旧令牌不再有效。
+4. 丢失或不再使用时，在部署平台替换或清空专属密钥并重建 Brain，确认旧实例退出。旧密钥对新请求失效。换钥后在 Claude 更新密钥。仅移除客户端连接不会撤销服务端密钥。
 
-具体路径取决于反向代理。ChatGPT / Claude Connector OAuth 需要额外配置 `OMBRE_CHATGPT_OAUTH_*`。公网 OAuth 地址用于远程 Connector；与 Brain 同处 Coolify 网络的 Dashboard 应直接使用 Brain 内部服务地址，不应拿公网 OAuth URL 作为内部 MCP 地址。客户端工具说明与推荐调用方式见 [`docs/Tool Guide.md`](docs/Tool%20Guide.md)。
+这项设置仅控制 Brain MCP。Dashboard 内网调用、GPT 订阅、跑团和 REST 各自沿用原有配置。
 
 ### OpenAI-compatible 客户端
 

@@ -140,20 +140,17 @@
 - 密钥变量只从 Coolify 环境注入；Compose 文件不包含真实值。上游模型密钥只允许注入 Gateway，Brain / Dashboard 不得接收。该栈不发布宿主机端口。
 - 现行发布流程为推送`main`触发原有自动部署，无需手动更新SHA变量或重复核对构建来源；回滚另行确认，版本与健康验收见README「Coolify VPS Compose栈」。
 
-## ChatGPT OAuth（Headless 模式）
+## Claude App 公网 MCP API Key
 
-仅在 claude.ai 等平台通过 OAuth 连接时需要：
+仅注入 Brain。通过部署平台的 secret 管理密钥，样例 Compose 只透传引用。每次变更需让所有 Brain 实例重新加载环境。
 
 | 变量名 | 说明 |
 |--------|------|
-| `OMBRE_CHATGPT_OAUTH_CLIENT_ID` | OAuth Client ID |
-| `OMBRE_CHATGPT_OAUTH_CLIENT_SECRET` | OAuth Client Secret |
-| `OMBRE_CHATGPT_OAUTH_ACCESS_TOKEN` | 预置 Access Token |
-| `OMBRE_CHATGPT_OAUTH_REFRESH_TOKEN` | 预置 Refresh Token |
-| `OMBRE_CHATGPT_OAUTH_PUBLIC_BASE_URL` | OAuth 公开地址 |
-| `OMBRE_CHATGPT_OAUTH_PROTECTED_HOSTS` | 受保护主机列表 |
+| `OMBRE_CLAUDE_MCP_API_KEY` | 公网连接必填。建议用密码管理器生成 43 位以上高熵随机值，接受 32–128 位 ASCII 字母、数字、下划线、短横线。不得复用 Gateway、跑团、旧 OAuth 等密钥。缺失、为空或格式无效时拒绝公网请求。无定时过期，换值或清空后重建 Brain 使旧密钥失效。 |
+| `OMBRE_MCP_INTERNAL_HOSTS` | 允许免密直连的额外内网主机名或 IP，逗号分隔，不带端口。默认含 haven-brain、brain、localhost、127.0.0.1、[::1]。只填受信内网实际使用的服务名称，不能填公网域名。 |
+| `OMBRE_CHATGPT_OAUTH_PUBLIC_BASE_URL`、`OMBRE_CHATGPT_OAUTH_PROTECTED_HOSTS` | 沿用部署中已有的公开根地址和受保护主机名列表，仅用于从直连名单排除公网名称，不启用 OAuth。 |
 
-Coolify 仅在需要向 Claude App 等公网 Remote MCP 客户端开放 Brain 时，为 Brain 注入这组变量；真实 Client Secret、Access Token 与 Refresh Token 只保存在部署平台 secret 中。Dashboard 与 Brain 位于同一 Coolify 网络时，应使用 Brain 的内部服务地址，不通过公网 OAuth 地址回连。
+旧 OAuth 客户端凭据、授权口令、访问和刷新令牌均不再用于登录。无需为此修改 GPT 订阅授权。
 
 ## Webhook
 
@@ -198,7 +195,7 @@ Webhook 推送格式（JSON）：
 | `TRPG_PLAYER_MCP_TOKEN` | 空 | `/trpg/player/mcp` 的独立 Bearer；玩家固定言之视角 |
 | `TRPG_DM_MCP_TOKEN` | 空 | `/trpg/dm/mcp` 的独立 Bearer；仅放在 Brain（验证端）与 trpg-dm 容器（客户端），不得放进 Dashboard |
 
-未配置对应 token 时该端点一律 401；两者必须互不相同，且均不得等于 `OMBRE_GATEWAY_TOKEN`，重复配置也拒绝。OB Bearer 和 ChatGPT OAuth 不能访问两套 MCP。Dashboard 服务端仅用已有 Gateway Bearer 调用 `/trpg/api/*`；浏览器不得取得这些密钥。部署时需要在 Brain 容器注入这两个变量，现有 Compose 不会自动转发新增变量，由发布维护者配置。
+未配置对应 token 时该端点一律 401；两者必须互不相同，且均不得等于 `OMBRE_GATEWAY_TOKEN`，重复配置也拒绝。Claude 公网 MCP 密钥 不能访问两套 MCP。Dashboard 服务端仅用已有 Gateway Bearer 调用 `/trpg/api/*`；浏览器不得取得这些密钥。部署时需要在 Brain 容器注入这两个变量，现有 Compose 不会自动转发新增变量，由发布维护者配置。
 
 ## Outlook 日历与 Microsoft To Do（Brain）
 

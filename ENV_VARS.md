@@ -140,20 +140,17 @@
 - 密钥变量只从 Coolify 环境注入；Compose 文件不包含真实值。上游模型密钥只允许注入 Gateway，Brain / Dashboard 不得接收。该栈不发布宿主机端口。
 - 现行发布流程为推送`main`触发原有自动部署，无需手动更新SHA变量或重复核对构建来源；回滚另行确认，版本与健康验收见README「Coolify VPS Compose栈」。
 
-## Claude App 公网 MCP OAuth
+## Claude App 公网 MCP API Key
 
-历史变量前缀保留。只注入 Brain。所有密钥通过部署平台的 secret 管理，示例 Compose 只负责透传。
+仅注入 Brain。通过部署平台的 secret 管理密钥，样例 Compose 只透传引用。每次变更需让所有 Brain 实例重新加载环境。
 
 | 变量名 | 说明 |
 |--------|------|
-| `OMBRE_CHATGPT_OAUTH_CLIENT_ID` | 必填，Claude 自有 OAuth 客户端 ID |
-| `OMBRE_CHATGPT_OAUTH_CLIENT_SECRET` | 必填，客户端独立随机密钥，填入 Claude 连接器设置 |
-| `OMBRE_CHATGPT_OAUTH_APPROVAL_SECRET` | 必填，另生成至少 32 个字符的高熵随机口令，仅在本人访问原域名的授权或撤销页时输入，不能与 ID、客户端密钥或旧令牌复用 |
-| `OMBRE_CHATGPT_OAUTH_PUBLIC_BASE_URL` | 必填，原 HTTPS 根地址，无路径、查询或片段，主机名自动受保护 |
-| `OMBRE_CHATGPT_OAUTH_PROTECTED_HOSTS` | 逗号分隔的额外受保护主机名，不带端口，优先于内网名单 |
-| `OMBRE_CHATGPT_OAUTH_INTERNAL_HOSTS` | 补充允许直连的内网主机名或 IP，逗号分隔，不带端口。默认已有 haven-brain、brain、localhost、127.0.0.1、[::1]。仅填写可信内网地址 |
+| `OMBRE_CLAUDE_MCP_API_KEY` | 公网连接必填。建议用密码管理器生成 43 位以上高熵随机值，接受 32–128 位 ASCII 字母、数字、下划线、短横线。不得复用 Gateway、跑团、旧 OAuth 等密钥。缺失、为空或格式无效时拒绝公网请求。无定时过期，换值或清空后重建 Brain 使旧密钥失效。 |
+| `OMBRE_MCP_INTERNAL_HOSTS` | 允许免密直连的额外内网主机名或 IP，逗号分隔，不带端口。默认含 haven-brain、brain、localhost、127.0.0.1、[::1]。只填受信内网实际使用的服务名称，不能填公网域名。 |
+| `OMBRE_CHATGPT_OAUTH_PUBLIC_BASE_URL`、`OMBRE_CHATGPT_OAUTH_PROTECTED_HOSTS` | 沿用部署中已有的公开根地址和受保护主机名列表，仅用于从直连名单排除公网名称，不启用 OAuth。 |
 
-缺少必要配置时公网 MCP 拒绝访问。旧的 `OMBRE_CHATGPT_OAUTH_ACCESS_TOKEN`、`OMBRE_CHATGPT_OAUTH_REFRESH_TOKEN`、自定义回调和旧 TTL 覆盖均停用。更换凭据前先在原连接撤销页撤销，避免恢复旧配置时在原有效期内重新生效。
+旧 OAuth 客户端凭据、授权口令、访问和刷新令牌均不再用于登录。无需为此修改 GPT 订阅授权。
 
 ## Webhook
 
@@ -198,7 +195,7 @@ Webhook 推送格式（JSON）：
 | `TRPG_PLAYER_MCP_TOKEN` | 空 | `/trpg/player/mcp` 的独立 Bearer；玩家固定言之视角 |
 | `TRPG_DM_MCP_TOKEN` | 空 | `/trpg/dm/mcp` 的独立 Bearer；仅放在 Brain（验证端）与 trpg-dm 容器（客户端），不得放进 Dashboard |
 
-未配置对应 token 时该端点一律 401；两者必须互不相同，且均不得等于 `OMBRE_GATEWAY_TOKEN`，重复配置也拒绝。OB Bearer 和 ChatGPT OAuth 不能访问两套 MCP。Dashboard 服务端仅用已有 Gateway Bearer 调用 `/trpg/api/*`；浏览器不得取得这些密钥。部署时需要在 Brain 容器注入这两个变量，现有 Compose 不会自动转发新增变量，由发布维护者配置。
+未配置对应 token 时该端点一律 401；两者必须互不相同，且均不得等于 `OMBRE_GATEWAY_TOKEN`，重复配置也拒绝。Claude 公网 MCP 密钥 不能访问两套 MCP。Dashboard 服务端仅用已有 Gateway Bearer 调用 `/trpg/api/*`；浏览器不得取得这些密钥。部署时需要在 Brain 容器注入这两个变量，现有 Compose 不会自动转发新增变量，由发布维护者配置。
 
 ## Outlook 日历与 Microsoft To Do（Brain）
 

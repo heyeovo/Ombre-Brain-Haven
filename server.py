@@ -70,7 +70,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mcp.server.fastmcp import Context, FastMCP
 
 from bucket_manager import BucketManager
-from claude_mcp_oauth import ClaudeOAuth, MCPAuthMiddleware
+from claude_mcp_auth import MCPAuthMiddleware
 from dehydrator import ANALYZE_PRODUCT_PROMPT, MERGE_PRODUCT_PROMPT, Dehydrator
 from decay_engine import DecayEngine
 from room_store import RoomStore
@@ -792,34 +792,6 @@ def _dashboard_setup_needed() -> bool:
     if os.environ.get("OMBRE_DASHBOARD_PASSWORD", ""):
         return False
     return _load_dashboard_password_hash() is None
-
-
-claude_oauth = ClaudeOAuth(config["state_dir"])
-
-
-@mcp.custom_route("/oauth/authorize", methods=["GET", "POST"])
-@mcp.custom_route("/mcp/oauth/authorize", methods=["GET", "POST"])
-@mcp.custom_route("/oauth/disconnect", methods=["GET", "POST"])
-async def claude_consent(request):
-    return await claude_oauth.consent(request)
-
-
-@mcp.custom_route("/oauth/token", methods=["POST"])
-@mcp.custom_route("/mcp/oauth/token", methods=["POST"])
-@mcp.custom_route("/oauth/revoke", methods=["POST"])
-async def claude_exchange(request):
-    return await claude_oauth.exchange(request)
-
-
-@mcp.custom_route("/.well-known/oauth-authorization-server", methods=["GET"])
-@mcp.custom_route("/.well-known/openid-configuration", methods=["GET"])
-@mcp.custom_route("/mcp/.well-known/oauth-authorization-server", methods=["GET"])
-@mcp.custom_route("/mcp/.well-known/openid-configuration", methods=["GET"])
-@mcp.custom_route("/.well-known/oauth-protected-resource", methods=["GET"])
-@mcp.custom_route("/.well-known/oauth-protected-resource/mcp", methods=["GET"])
-@mcp.custom_route("/mcp/.well-known/oauth-protected-resource", methods=["GET"])
-async def claude_metadata(request):
-    return await claude_oauth.metadata(request)
 
 
 def _verify_dashboard_password(password: str) -> bool:
@@ -16470,11 +16442,7 @@ if __name__ == "__main__":
             allow_methods=["*"],
             allow_headers=["*"],
         )
-        _app.add_middleware(MCPAuthMiddleware, provider=claude_oauth)
-        if claude_oauth.enabled:
-            logger.info("Claude MCP OAuth enabled on %s", sorted(claude_oauth.hosts))
-        elif claude_oauth.hosts:
-            logger.warning("Claude MCP OAuth incomplete, protected hosts deny access")
+        _app.add_middleware(MCPAuthMiddleware)
 
         # --- Mount Gateway routes on same port / 挂载 Gateway 路由 ---
         # Gateway initialization is best-effort: if it fails, Brain still works

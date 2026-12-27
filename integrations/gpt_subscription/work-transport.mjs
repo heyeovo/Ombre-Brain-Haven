@@ -34,6 +34,39 @@ export function compactCatalogues(body) {
   return changed ? { ...body, input } : body;
 }
 
+// Only expand server-issued references in user input. No file paths or
+// attachment bytes go through the native worker or its persistent journal.
+export function projectWorkMedia(body, lease) {
+  if (body.generate === false || !Array.isArray(body.input)) {
+    if (body.generate !== false && lease.requiredMedia && !lease.gate.mediaSent) throw new Error('work_attachment_missing');
+    return body;
+  }
+  const seen = new Set();
+  let changed = false;
+  const input = body.input.map(item => {
+    if (item?.role !== 'user' || !Array.isArray(item.content)) return item;
+    const content = item.content.flatMap(part => {
+      if (part?.type !== 'input_text' || typeof part.text !== 'string') return [part];
+      const match = /^\[haven-media:[a-f0-9]{64}\](?=\n|$)/.exec(part.text);
+      if (!match) return [part];
+      const marker = match[0];
+      const parts = lease.media?.[marker];
+      changed = true;
+      const text = part.text.slice(marker.length).replace(/^\n/, '');
+      const result = parts && !seen.has(marker) ? [...parts] : [{ type: 'input_text', text: '（本轮未载入这组历史附件）' }];
+      if (parts) seen.add(marker);
+      if (text) result.push({ ...part, text });
+      return result;
+    });
+    return { ...item, content };
+  });
+  if (lease.requiredMedia && !lease.gate.mediaSent && !seen.has(lease.requiredMedia)) {
+    throw new Error('work_attachment_missing');
+  }
+  if (seen.has(lease.requiredMedia)) lease.gate.mediaSent = true;
+  return changed ? { ...body, input } : body;
+}
+
 export class CacheGate {
   constructor(prior = 0) { this.completed = prior; this.pending = null; this.stopped = null; }
   admit(body) {
@@ -44,7 +77,7 @@ export class CacheGate {
   observe(event) {
     if (['error', 'response.failed', 'response.incomplete'].includes(event.type)) {
       const code = event.response?.error?.code || event.error?.code || event.code;
-      const known = ['subscription_sharing_usage_limit_exceeded', 'context_length_exceeded', 'rate_limit_exceeded', 'usage_limit_reached', 'server_error'];
+      const known = ['subscription_sharing_usage_limit_exceeded', 'context_length_exceeded', 'rate_limit_exceeded', 'usage_limit_reached', 'server_error', 'invalid_image', 'image_too_large'];
       throw new Error(known.includes(code) ? code : 'upstream_failed');
     }
     if (event.type !== 'response.completed') return null;
@@ -121,7 +154,7 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
                 try {
                   const body = JSON.parse(data);
                   if (body.model !== lease.model) throw new Error('model_mismatch');
-                  const projected = compactCatalogues(body);
+                  const projected = projectWorkMedia(compactCatalogues(body), lease);
                   const evidence = lease.gate.admit(projected);
                   emit({ event: 'inference_sent', lease: lease.id, ...evidence });
                   up.send(projected === body ? data : JSON.stringify(projected));

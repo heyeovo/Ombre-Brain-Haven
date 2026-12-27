@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CacheGate, compactCatalogues, startTransport } from '../work-transport.mjs';
+import { CacheGate, compactCatalogues, projectWorkMedia, startTransport } from '../work-transport.mjs';
 import { WebSocket, WebSocketServer } from 'ws';
 import { once } from 'node:events';
 
@@ -59,8 +59,8 @@ async function fixture(cached = 2048, responseModel) {
   await new Promise(resolve => setTimeout(resolve, 10));
   const clients = [];
   return { headers, events, requests, routing, token: value => { token = value; }, transport,
-    async client(lease, prior = 0, extra = {}) {
-      transport.bind({ lease, prior, profile: 'synthetic', model: 'fixture', connection: 'synthetic' });
+    async client(lease, prior = 0, extra = {}, media = {}) {
+      transport.bind({ ...media, lease, prior, profile: 'synthetic', model: 'fixture', connection: 'synthetic' });
       return this.reconnect(lease, extra);
     },
     async reconnect(lease, extra = {}) {
@@ -205,5 +205,29 @@ test('reconnect cannot take over a queued request', { timeout: 4000 }, async () 
     await assert.rejects(f.reconnect(lease));
     await received;
     assert.equal(f.requests.length, 1);
+  } finally { await f.close(); }
+});
+
+test('only marked user input gets the ordered image and document on the wire', { timeout: 4000 }, async () => {
+  const marker = '[haven-media:' + 'a'.repeat(64) + ']';
+  const parts = [{ type: 'input_image', detail: 'auto', image_url: 'data:image/png;base64,' + 'A'.repeat(1500000) },
+    { type: 'input_text', text: 'document' }];
+  const media = { media: { [marker]: parts }, requiredMedia: marker };
+  const user = { role: 'user', type: 'message', content: [{ type: 'input_text', text: marker + '\nquestion' }] };
+  const dev = { ...user, role: 'developer' };
+  const frame = { type: 'response.create', model: 'fixture', input: [dev, user] };
+  assert.throws(() => projectWorkMedia({ ...frame, input: [dev] }, { ...media, gate: {} }), /work_attachment_missing/);
+  const f = await fixture();
+  try {
+    const socket = await f.client('9'.repeat(64), 0, {}, media);
+    for (const body of [{ ...frame, input: [], generate: false }, frame, { ...frame, input: [], previous_response_id: 'synthetic' }]) {
+      const received = once(socket, 'message');
+      socket.send(JSON.stringify(body));
+      await received;
+    }
+    assert.deepEqual(f.requests[1].input[0], dev);
+    assert.deepEqual(f.requests[1].input[1].content, [...parts, { type: 'input_text', text: 'question' }]);
+    assert.equal(JSON.stringify(f.events).includes('base64'), false);
+    assert.equal(f.requests.length, 3);
   } finally { await f.close(); }
 });

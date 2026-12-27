@@ -35,7 +35,7 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | 文件 | 职责 |
 |------|------|
 | `outlook_store.py` | 个人 Outlook 设备码授权、串行刷新、Graph 日历/To Do、言之资源缓存和短码映射；独立 `state_dir/outlook.sqlite` |
-| `gpt_work.py` / `gpt_work_store.py` | 独立 Codex 工作请求、工作授权、原生线程映射、profile/session 租约、事件/审批日志、幂等与保存/恢复；不重跑未知派发。同窗续聊按上次成功请求去重 MCP 目录；旧历史仅在工作代理转发时去重。详见 [工作协议](../integrations/codex_worker/README.md#协议与恢复) |
+| `gpt_work.py` / `gpt_work_store.py` | 工作附件校验、历史附件引用、独立 Codex 工作请求、工作授权、原生线程映射、profile/session 租约、事件/审批日志、幂等与保存/恢复；不重跑未知派发。同窗续聊按上次成功请求去重 MCP 目录；旧历史仅在工作代理转发时去重。详见 [工作协议](../integrations/codex_worker/README.md#协议与恢复) |
 | `integrations/codex_worker/` | 固定 App Server 的独立容器、projects.mjs / projects.py 项目副本与 Git 中转、按窗口 UID 隔离、私有控制接口、原生历史与工作目录持久卷；部署边界见该目录 README |
 | `gpt_subscription.py` | Gateway 的 GPT 订阅文字、公开思考摘要、多轮多图与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
 | `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、稳定会话标识、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |
@@ -246,7 +246,7 @@ GET  /api/gpt-subscription/connections   # 当前 Haven profile 内的授权登�
 GET  /api/gpt-subscription/models        # {ok,models:[{slug,displayName}]}；按账号当前目录顺序，保留 visibility=list，以及 visibility=hide 的 gpt-5.6-sol/gpt-5.6-terra；不补造目录中缺失的模型
 POST /api/gpt-subscription/responses     # 文字、Astra 单段 WAV、多轮用户图片及命名空间函数续接；下述 SSE 契约
 POST /api/gpt-subscription/cancel        # {request_id} → {ok,cancel_requested,request_id}
-POST /api/gpt-subscription/work          # 独立工作控制，见「独立 GPT 工作运行时」
+POST /api/gpt-subscription/work          # 独立工作控制，start 可带 attachment_ids，见「独立 GPT 工作运行时」
 ```
 
 连接状态为 `disconnected | connecting | connected | reauth_required`；另有 `configured`、`login_method=local_ssh_import`、`usage_url`。未配置密钥时 connection GET 返回 `configured:false`，其余请求明确失败，不回退到其他付款线路。`connected` 表示已保存授权；真正使用前在锁内检查并按需刷新。状态中的 `error` 优先于状态标签：密钥/存储问题应修复原文件，不应通过重新登录覆盖。
@@ -564,7 +564,7 @@ frontmatter 的 `related` 是手工关联字段，`state/memory_edges.jsonl` 是
 
 ### cc 持久化（Haven 侧）
 
-GPT 工作窗口的请求互斥、原生线程映射、审批与保存恢复见[独立 GPT 工作运行时](#独立-gpt-工作运行时)。
+工作附件按窗口校验后随正式轮次绑定，raw.gpt_attachment_ids 保留发送顺序。GPT 工作窗口的请求互斥、原生线程映射、审批与保存恢复见[独立 GPT 工作运行时](#独立-gpt-工作运行时)。
 
 GPT 主动唤醒在 `gateway_state.db` 的 `agent_wake_schedules` 中用 `gpt_subscription` 线路按 profile 和窗口保存。复用原有闹钟、对话沉默检查、Followup、时间策略及通知事务。前台受理新用户发送时清除上一轮对话沉默和 Followup，成功保存可采样新的对话沉默。开关默认关闭，两档小时数默认 2 与 6。当天的两个随机时间与已使用状态按北京时间持久化。受理新用户发送时取消旧长沉默计时，只有与该请求匹配的 GPT 前台回复成功完成且保存后才建立新锚点。旧记录从下一轮成功回复起算。随机机会在同日冲突时重试，过日丢弃。Haven 将 GPT 请求登记与机会消费放在同一事务，避免进程重启后重复发模型请求。保存唤醒轮次时检查登记仍有效，并在同一事务提交唤醒完成和通知 outbox。
 
@@ -661,6 +661,9 @@ grep -oE "@mcp\.custom_route\(\"[^\"]*\"" server.py
 订阅模型目录只透传有效的正整数 `context_window/max_output_tokens` 为 `contextWindow/maxOutputTokens`，以及上游声明的支持力度/默认力度；缺失不推断或补固定容量。会话 `gpt_subscription_overrides` 接受独立的 `model/effort`，继续使用现有按 profile/session 隔离的 JSON 持久层，不新增表结构。`reasoning` 请求允许有效的 `effort` 和/或 `summary:"auto"` 并原样纳入真实请求与审计 body hash。审计兼容旧 null 模型容量和新目录容量，应用预算允许未知 null。
 
 ### 独立 GPT 工作运行时
+
+start 允许仅附件或图文混发，最多四个不同的同 profile、同窗口、尚未绑定的用户图片或文档 ID。工作容器收到与租约关联的单向摘要标记。Gateway 的 work-transport 仅在用户输入中按标记填入 input_image 或提取的参考正文。首次正式请求缺本轮标记则停止，不静默丢附件。预热不计入正式请求。
+每次新工作轮重新检查当前附件和最近 16 个带附件的已保存轮次，优先本轮，附件 JSON 合计预算 16 MiB。历史已清除或超出预算的内容只留占位，当前执行中的轮次沿用开始时加载的内容。工作控制记录不保存图片字节或解析正文。
 
 GPT 工作轮次保存时，若当前 profile 已开启并配齐 Bark，完成或失败会在同一事务写入一条 `work_result` 通知，按 profile 和 turn 去重。通知只含固定状态和工作窗口深链，不发送原文；主动取消不提醒，不依赖主动唤醒日程。
 

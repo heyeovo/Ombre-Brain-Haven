@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -123,6 +124,47 @@ class WorkLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.service.http.aclose()
         self.temp.cleanup()
 
+    async def test_media_binding_history_and_clear(self):
+        svc = self.service
+        upload = self.state.create_conversation_attachment
+        image = upload(profile_id='p', session_id='s', filename='fixture.png',
+                       data=b'\x89PNG\r\n\x1a\n' + bytes(1100000))
+        doc = upload(profile_id='p', session_id='s', filename='fixture.txt', kind='file',
+                     data=b'fixture-document', text_content='fixture-document')
+        ids = [doc['id'], image['id']]
+        other = upload(profile_id='p', session_id='other', filename='secret.png', data=b'\xff\xd8\xffabc')
+        for bad in [[other['id']], ids * 2, [image['id']] * 5, ['../file'], None]:
+            with self.assertRaises(WorkConflict):
+                await svc.control('p', command(attachment_ids=bad))
+        with self.assertRaises(WorkConflict):
+            svc.media_parts('other', 's', ids)
+        svc.worker = AsyncMock(side_effect=[
+            {'ok': True}, {'events': []}, {'ok': True},
+            {'result': {'thread': {'id': 'native'}}}, {'result': {'turn': {'id': 't'}}},
+            {'live': True, 'events': [{'seq': 1, 'message': {'method': 'turn/completed',
+                'params': {'turn': {'id': 't', 'status': 'completed'}}}}]}])
+        body = command(attachment_ids=ids, text='')
+        await svc.control('p', body)
+        await svc.tasks['p', 'r']
+        bind = svc.proxy.await_args_list[0].args[0]
+        marker = bind['requiredMedia']
+        parts = bind['media'][marker]
+        self.assertIn('fixture-document', parts[0]['text'])
+        self.assertTrue(parts[1]['image_url'].startswith('data:image/png;base64,'))
+        self.assertEqual(svc.worker.await_args_list[4].kwargs['params']['input'][0]['text'].strip(), marker)
+        turn = self.state.get_conversation_turn_by_request_id(profile_id='p', request_id='r')
+        self.assertEqual([a['id'] for a in turn['attachments']], ids)
+        self.assertNotIn('fixture-document', turn['raw_json'])
+        self.assertEqual(svc.media_for_proxy('p', 's', 'next', []), bind['media'])
+        self.assertEqual(svc.media_for_proxy('p', 'other', 'next', []), {})
+        self.assertEqual((await svc.control('p', body))['state'], 'saved')
+        with self.assertRaises(WorkConflict):
+            await svc.control('p', command(request='new', expected_last_round_id=1, attachment_ids=ids))
+        self.state.clear_conversation_attachment(profile_id='p', session_id='s', attachment_id=image['id'])
+        remaining = svc.media_for_proxy('p', 's', 'next', [])[marker]
+        self.assertEqual(remaining[0], parts[0])
+        self.assertNotIn('image_url', remaining[1])
+
     async def test_grants_persist_scope_expire_and_revoke(self):
         store = self.service.store
         row, _ = store.admit('p', command())
@@ -155,7 +197,7 @@ class WorkLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.state.commit_conversation_turn(profile_id='p', session_id='s', persona_id='ombre',
                     request_id=f'work-{index}', expected_last_round_id=index, user_text='private task',
                     assistant_text='private answer', source='gpt_subscription', client='ob2-gpt-work', work_outcome=outcome)
-        with sqlite3.connect(database) as conn:
+        with closing(sqlite3.connect(database)) as conn:
             rows = conn.execute('SELECT title, body, deep_link FROM notification_outbox ORDER BY id').fetchall()
         self.assertEqual([row[0] for row in rows], ['GPT 工作异常结束', 'GPT 工作完成'])
         self.assertNotIn('private', str(rows))

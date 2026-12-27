@@ -109,6 +109,14 @@ class GPTWorkStore:
                 row = db.execute(f'SELECT * FROM gpt_work_requests WHERE profile_id=? AND session_id=? AND state IN ({marks}) ORDER BY started_at DESC LIMIT 1', (profile, session, *ACTIVE)).fetchone()
             return dict(row) if row else None
 
+    def recent_media(self, profile, session):
+        with self.connect() as db:
+            return [(row[0], json.loads(row[1])) for row in db.execute('''
+                SELECT lease, json_extract(input_json, '$.attachment_ids')
+                FROM gpt_work_requests WHERE profile_id=? AND session_id=? AND state='saved'
+                  AND json_array_length(input_json, '$.attachment_ids') > 0
+                ORDER BY rowid DESC LIMIT 16''', (profile, session))]
+
     def previous_catalog(self, profile, session, request):
         # Single active request per window. Never skip over a failed/unknown turn:
         # it may or may not have changed native history before the failure.

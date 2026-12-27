@@ -173,6 +173,42 @@ class WorkLifecycleTests(unittest.IsolatedAsyncioTestCase):
         injection = next(c.kwargs['params'] for c in self.service.worker.await_args_list if c.kwargs.get('method') == 'thread/inject_items')
         self.assertIn('SYNTHETIC_RECALL', injection['items'][0]['content'][0]['text'])
 
+    async def test_catalog_only_on_change_across_restarts_and_recall_independent(self):
+        svc = self.service
+        a = [{'name': 'tool', 'description': 'one'}]
+        b = [{'name': 'tool', 'description': 'two'}]
+        for i, catalog in enumerate([a, a, a, b, [], [], a]):
+            svc.store = GPTWorkStore(self.state.db_path)
+            row, _ = svc.store.admit('p', command(f'cat-{i}', expected_last_round_id=i,
+                mcp_catalog=catalog, recall_reference='fresh recall' if i == 2 else ''))
+            injected = []
+            started = False
+
+            async def worker(scope, action, **kw):
+                nonlocal started
+                if action == 'events':
+                    return {'live': True, 'events': [{'seq': 1, 'message': {'method': 'turn/completed',
+                        'params': {'turn': {'id': 't', 'status': 'completed'}}}}] if started else []}
+                if kw.get('method') in ('thread/start', 'thread/resume'):
+                    return {'result': {'thread': {'id': 'native'}}}
+                if kw.get('method') == 'thread/inject_items':
+                    injected.append(kw['params']['items'][0]['content'][0]['text'])
+                if kw.get('method') == 'turn/start':
+                    started = True
+                    return {'result': {'turn': {'id': 't'}}}
+                return {'ok': True}
+
+            svc.worker = worker
+            await svc.run(row, True)
+            self.assertEqual(svc.store.get('p', 's', f'cat-{i}')['outcome'], 'completed')
+            self.assertEqual('<haven_mcp_catalog ' in ''.join(injected), i in (0, 3, 4, 6))
+            self.assertEqual('fresh recall' in ''.join(injected), i == 2)
+            self.assertEqual(len(injected), int(i not in (1, 5)))
+        self.assertIsNone(svc.store.previous_catalog('other', 's', 'next'))
+        self.assertIsNone(svc.store.previous_catalog('p', 'other', 'next'))
+        svc.store.update('p', 'cat-6', row['lease'], outcome='failed')
+        self.assertIsNone(svc.store.previous_catalog('p', 's', 'next'))
+
     async def test_unknown_dispatch_does_not_start_again_on_recovery(self):
         row, _ = self.service.store.admit('p', command())
         self.service.store.thread('p', 's', 'native1')

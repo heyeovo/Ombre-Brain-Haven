@@ -333,7 +333,10 @@ class GPTWorkService:
                 thread_id = result['result']['thread']['id']
                 self.store.thread(profile, session, thread_id)
                 references = []
-                if body.get('mcp_catalog') is not None:
+                if body.get('mcp_catalog') is not None and (
+                    not thread['thread_id'] or
+                    body['mcp_catalog'] != self.store.previous_catalog(profile, session, request)
+                ):
                     references.append('<haven_mcp_catalog request_id="' + request + '">\n' + json.dumps(body['mcp_catalog'], ensure_ascii=False) + '\n</haven_mcp_catalog>')
                 if body.get('recall_reference'):
                     references.append('<haven_recall_reference request_id="' + request + '">\n' + body['recall_reference'] + '\n</haven_recall_reference>')

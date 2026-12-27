@@ -35,7 +35,7 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | 文件 | 职责 |
 |------|------|
 | `outlook_store.py` | 个人 Outlook 设备码授权、串行刷新、Graph 日历/To Do、言之资源缓存和短码映射；独立 `state_dir/outlook.sqlite` |
-| `gpt_work.py` / `gpt_work_store.py` | 独立 Codex 工作请求、工作授权、原生线程映射、profile/session 租约、事件/审批日志、幂等与保存/恢复；不重跑未知派发 |
+| `gpt_work.py` / `gpt_work_store.py` | 独立 Codex 工作请求、工作授权、原生线程映射、profile/session 租约、事件/审批日志、幂等与保存/恢复；不重跑未知派发。同窗续聊按上次成功请求去重 MCP 目录；旧历史仅在工作代理转发时去重。详见 [工作协议](../integrations/codex_worker/README.md#协议与恢复) |
 | `integrations/codex_worker/` | 固定 App Server 的独立容器、projects.mjs / projects.py 项目副本与 Git 中转、按窗口 UID 隔离、私有控制接口、原生历史与工作目录持久卷；部署边界见该目录 README |
 | `gpt_subscription.py` | Gateway 的 GPT 订阅文字、公开思考摘要、多轮多图与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
 | `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、稳定会话标识、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |

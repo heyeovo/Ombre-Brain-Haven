@@ -109,6 +109,17 @@ class GPTWorkStore:
                 row = db.execute(f'SELECT * FROM gpt_work_requests WHERE profile_id=? AND session_id=? AND state IN ({marks}) ORDER BY started_at DESC LIMIT 1', (profile, session, *ACTIVE)).fetchone()
             return dict(row) if row else None
 
+    def previous_catalog(self, profile, session, request):
+        # Single active request per window. Never skip over a failed/unknown turn:
+        # it may or may not have changed native history before the failure.
+        with self.connect() as db:
+            row = db.execute('''SELECT state, outcome, input_json FROM gpt_work_requests
+                WHERE profile_id=? AND session_id=? AND request_id<>?
+                ORDER BY rowid DESC LIMIT 1''', (profile, session, request)).fetchone()
+        if row and row['state'] == 'saved' and row['outcome'] == 'completed':
+            return json.loads(row['input_json']).get('mcp_catalog')
+        return None
+
     def update(self, profile, request, lease, **fields):
         if not fields or set(fields) - {'state', 'turn_id', 'outcome', 'error', 'worker_seq'}:
             raise ValueError('invalid update')

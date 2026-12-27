@@ -34,6 +34,10 @@ Gateway 的 `work-transport.mjs` 独占私有代理端口；当前要求每个�
 
 ## 协议与恢复
 
+新线程首次注入 MCP 目录。恢复时只与同 profile、同窗口紧邻的已保存成功请求比较，目录未变就跳过；变更、清空、前次失败或状态不明时重新注入。每轮仍核验实际工具权限，召回资料独立注入。原生历史压缩后可调用 `haven_mcp_catalog` 查询最新目录。
+
+Gateway 工作代理在每个出站请求内保留首份及每次变化的目录，仅移除符合旧版 developer 参考块格式的连续同版目录副本。保留同块召回、对话和工具结果，不改原生历史或已记录的用量。独立增量帧不跨帧推断目录。透传原生 UUID 格式的 `session-id` 和 `thread-id`，保留请求自带的缓存键；实际命中量仍只取上游 usage。
+
 `POST /control` 只接受服务端控制令牌；scope 由 Gateway 对可信 profile/session 派生。仅开放 bind、events、close、RPC 白名单和 RPC reply。原生 request id、turn id、item id 分别保留。执行前同步写入 dispatch journal，原生事件追加写入并 fsync；Gateway 使用持久 cursor 去重。
 
 浏览器离开只断开轮询，Dashboard 服务端 monitor 和 Gateway 继续处理原请求。MCP 调用在 Haven 先 CAS claim，再由现有 Dashboard 执行器复查开关与 allow/ask/deny；执行结果未知或服务进程消失后，不重新 claim 或重跑工具。Dashboard 依据服务端规则或用户决定向原生审批发送单次结果，授权规则由 Haven 保存，超时或停止后不再接受旧回复。

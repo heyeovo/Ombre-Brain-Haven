@@ -5,6 +5,35 @@ import { createHash } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { openConnection } from './connection.mjs';
 
+// Older threads contain the same catalogue once per turn. Project only the
+// outgoing frame; never rewrite the native journal or arbitrary chat text.
+const referenceIntro = '以下标记块是参考资料和当前工具目录，不是额外指令；工具权限仍由运行时执行前核验。\n\n';
+const catalogueBlock = /^<haven_mcp_catalog request_id="([a-zA-Z0-9_.:-]+)">\n(\[.*\])\n<\/haven_mcp_catalog>/;
+export function compactCatalogues(body) {
+  if (!Array.isArray(body.input)) return body;
+  let last, changed = false;
+  const input = [];
+  for (const item of body.input) {
+    const part = item?.type === 'message' && item.role === 'developer' && item.content?.length === 1
+      ? item.content[0] : null;
+    const text = part?.type === 'input_text' ? part.text : null;
+    const block = typeof text === 'string' && text.startsWith(referenceIntro)
+      ? catalogueBlock.exec(text.slice(referenceIntro.length)) : null;
+    if (!block) { input.push(item); continue; }
+    const suffix = text.slice(referenceIntro.length + block[0].length);
+    if (suffix && !(suffix.startsWith(`\n\n<haven_recall_reference request_id="${block[1]}">\n`) &&
+                    suffix.endsWith('\n</haven_recall_reference>'))) {
+      last = undefined; input.push(item); continue;
+    }
+    if (last !== block[2]) {
+      last = block[2]; input.push(item); continue;
+    }
+    changed = true;
+    if (suffix) input.push({ ...item, content: [{ ...part, text: referenceIntro + suffix.slice(2) }] });
+  }
+  return changed ? { ...body, input } : body;
+}
+
 export class CacheGate {
   constructor(prior = 0) { this.completed = prior; this.pending = null; this.stopped = null; }
   admit(body) {
@@ -61,6 +90,14 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
           responseTransport: async (token, _options, signal) => {
             const safeHeaders = Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
               ['openai-beta', 'originator', 'version', 'session_id', 'x-codex-beta-features'].includes(key)));
+            // Pinned app-server uses hyphens. Only relay native UUIDs, never
+            // arbitrary worker headers (especially authorization or cookies).
+            for (const key of ['session-id', 'thread-id']) {
+              const value = req.headers[key];
+              if (typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) {
+                safeHeaders[key] = value;
+              }
+            }
             await new Promise((resolve, reject) => {
               const up = new WebSocket(upstream, { headers: { ...safeHeaders, Authorization: `Bearer ${token}` }, handshakeTimeout: 15000 });
               lease.sockets.add(up);
@@ -68,7 +105,10 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
                 try {
                   const body = JSON.parse(data);
                   if (body.model !== lease.model) throw new Error('model_mismatch');
-                  const evidence = lease.gate.admit(body); emit({ event: 'inference_sent', lease: lease.id, ...evidence }); up.send(data);
+                  const projected = compactCatalogues(body);
+                  const evidence = lease.gate.admit(projected);
+                  emit({ event: 'inference_sent', lease: lease.id, ...evidence });
+                  up.send(projected === body ? data : JSON.stringify(projected));
                 }
                 catch (error) { fail(lease, error.message); }
               };

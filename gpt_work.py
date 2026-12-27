@@ -14,6 +14,55 @@ import httpx
 from gpt_work_store import GPTWorkStore, WorkConflict, ACTIVE
 
 
+_WORK_ERRORS = {
+    'work_handshake_failed': '工作连接握手失败，未能继续生成。请先核对已执行的工具，再发消息继续。',
+    'cache_miss_stop': '本次输入没有命中缓存，为避免继续消耗额度，已暂停生成。',
+    'subscription_sharing_usage_limit_exceeded': 'ChatGPT 共享额度已用完。',
+    'usage_limit_reached': '模型用量已达上限，请在 ChatGPT 设置里查看用量。',
+    'rate_limit_exceeded': '请求过于频繁，请稍后再试。',
+    'context_length_exceeded': '本次输入超过模型的上下文限制，请精简内容或换窗继续。',
+    'proxy_buffer_limit': '本次发送的数据超过工作连接的大小限制。',
+    'approval_or_tool_result_expired': '等待审批或工具结果超时，请核对执行进度。',
+    'upstream_socket_error': '工作服务与模型的连接失败。',
+    'worker_socket_error': '工作容器与网关的连接中断。',
+    'inference_interrupted': '模型在生成过程中断开了连接，请先核对已有结果。',
+    'connection_unavailable': '工作服务未能建立订阅连接，请检查授权和服务状态。',
+    'execution_environment_error': '工作环境启动命令失败，请检查容器配置。',
+    'model_mismatch': '实际模型与所选模型不一致，已停止生成。',
+    'usage_unknown': '模型没有返回完整用量，已停止后续调用。',
+    'inference_overlap': '上一次调用尚未结束，已阻止重复调用。',
+    'work_preflight_failed': '工作环境准备失败，未能开始生成。',
+    'upstream_failed': '模型服务未能完成请求，没有返回可显示的具体原因。',
+    'server_error': '模型服务发生内部错误，请稍后再试。',
+    'http_fallback_blocked': '工作连接无法继续，已阻止切换到不受支持的传输方式。',
+    'unsupported_native_request': '工作容器发出了当前版本不支持的操作请求。',
+}
+
+
+def work_failure(code, events):
+    # Never copy native diagnostics, headers or tool output into display fields.
+    if code not in _WORK_ERRORS:
+        for event in reversed(events):
+            msg = event.get('message') or {}
+            if msg.get('method') not in ('error', 'turn/completed'):
+                continue
+            params = msg.get('params') or {}
+            error = params.get('error') or (params.get('turn') or {}).get('error') or {}
+            if not isinstance(error, dict):
+                continue
+            info = error.get('codexErrorInfo')
+            if 'handshake not finished' in str(error.get('message')).lower():
+                code = 'work_handshake_failed'
+            elif isinstance(info, str):
+                code = {'contextWindowExceeded': 'context_length_exceeded', 'usageLimitExceeded': 'usage_limit_reached',
+                        'serverOverloaded': 'server_error', 'responseStreamDisconnected': 'inference_interrupted'}.get(info)
+            if code in _WORK_ERRORS:
+                break
+    if code not in _WORK_ERRORS:
+        return {'code': 'work_failed', 'message': '工作模式未能完成本轮，未收到具体原因。请先核对已有结果。'}
+    return {'code': code, 'message': _WORK_ERRORS[code]}
+
+
 class GPTWorkService:
     def __init__(self, state_store, subscription):
         self.state = state_store
@@ -457,6 +506,10 @@ class GPTWorkService:
             return
         for item in turn.get('items', []):
             self.store.emit(profile, request, {'type': 'native', 'message': {'method': 'item/completed', 'params': {'item': item}}})
+        if turn['status'] == 'failed' and turn.get('error'):
+            failure = work_failure(None, [{'message': {'method': 'error', 'params': {'error': turn['error']}}}])
+            if not current.get('error'):
+                self.store.update(profile, request, lease, error=failure['code'])
         await self.save(row, turn['status'])
 
     async def save(self, row, outcome):
@@ -517,7 +570,7 @@ class GPTWorkService:
                 'native_thread_id': self.store.thread(profile, session)['thread_id'], 'native_turn_id': current['turn_id'],
                 'usage': tokens, 'inference_evidence': usage or None, 'process': process, 'tools': list(tool_records.values()),
                 'elapsed_ms': max(0, int((time.time() - row['started_at']) * 1000)),
-                'generation_error': {'message': current['error']} if current.get('error') else None,
+                'generation_error': work_failure(current.get('error'), events) if final == 'failed' else None,
                 'transport': 'websocket' if usage else 'unknown'}, ensure_ascii=False))
         if not result.get('turn'):
             self.store.emit(profile, request, {'type': 'save_error', 'code': 'haven_save_failed'})

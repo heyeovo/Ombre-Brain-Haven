@@ -366,6 +366,19 @@ class WorkLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_failed_handshake_is_saved_without_raw_diagnostics(self):
+        svc = self.service
+        row, _ = svc.store.admit('p', command())
+        svc.store.update('p', 'r', row['lease'], state='running', turn_id='t')
+        svc.store.native('p', 'r', row['lease'], 1, {'method': 'turn/completed', 'params': {
+            'turn': {'status': 'failed', 'error': {'message': 'WebSocket protocol error: Handshake not finished fixture-private'}}}})
+        await svc.save(row, 'failed')
+        turn = self.state.get_conversation_turn_by_request_id(profile_id='p', request_id='r')
+        raw = json.loads(turn['raw_json'])
+        self.assertEqual(raw['generation_error']['code'], 'work_handshake_failed')
+        self.assertNotIn('fixture-private', turn['raw_json'])
+        self.assertIsNone(raw['usage'])
+
     async def test_running_reconnect_then_stop_preserves_partial_and_decline(self):
         svc = self.service
         row, _ = svc.store.admit('p', command())

@@ -61,6 +61,9 @@ async function fixture(cached = 2048, responseModel) {
   return { headers, events, requests, routing, token: value => { token = value; }, transport,
     async client(lease, prior = 0, extra = {}) {
       transport.bind({ lease, prior, profile: 'synthetic', model: 'fixture', connection: 'synthetic' });
+      return this.reconnect(lease, extra);
+    },
+    async reconnect(lease, extra = {}) {
       const socket = new WebSocket(`ws://127.0.0.1:${transport.address().port}/v1/responses`, { headers: { ...extra, authorization: `Bearer ${lease}` } });
       clients.push(socket); await once(socket, 'open'); return socket;
     },
@@ -152,5 +155,55 @@ test('a mismatched upstream model cannot be forwarded as successful work', async
     assert.equal(forwarded, 0);
     assert.equal(f.events.some(e => e.code === 'model_mismatch'), true);
     assert.equal(f.events.some(e => e.event === 'inference_completed'), false);
+  } finally { await f.close(); }
+});
+
+test('same lease reconnect after prewarm and completed tools never replays frames', { timeout: 4000 }, async () => {
+  const f = await fixture(), lease = '6'.repeat(64);
+  try {
+    let client = await f.client(lease);
+    for (const generate of [false, true, true]) {
+      if (generate) client = await f.reconnect(lease);
+      const received = once(client, 'message');
+      client.send(JSON.stringify({ type: 'response.create', model: 'fixture', generate }));
+      await received;
+    }
+    assert.deepEqual(f.requests.map(r => r.generate), [false, true, true]);
+    assert.equal(f.events.some(e => e.code), false);
+  } finally { await f.close(); }
+});
+
+test('replacement keeps cache protection and never forwards a warm miss', { timeout: 4000 }, async () => {
+  const f = await fixture(0), lease = '8'.repeat(64);
+  try {
+    const first = await f.client(lease);
+    const received = once(first, 'message');
+    const frame = JSON.stringify({ type: 'response.create', model: 'fixture' });
+    first.send(frame);
+    await received;
+    const next = await f.reconnect(lease);
+    const closed = once(next, 'close');
+    next.send(frame);
+    await closed;
+    assert.deepEqual(f.events.filter(e => e.code).map(e => e.code), ['cache_miss_stop']);
+  } finally { await f.close(); }
+});
+
+test('upstream error codes are allowlisted, no raw diagnostics escape', () => {
+  const gate = new CacheGate();
+  const code = 'subscription_sharing_usage_limit_exceeded';
+  assert.throws(() => gate.observe({ type: 'response.failed', response: { error: { code } } }), { message: code });
+  assert.throws(() => gate.observe({ type: 'error', code: 'private' }), { message: 'upstream_failed' });
+});
+
+test('reconnect cannot take over a queued request', { timeout: 4000 }, async () => {
+  const f = await fixture(), lease = '7'.repeat(64);
+  try {
+    const client = await f.client(lease);
+    const received = once(client, 'message');
+    client.send(JSON.stringify({ type: 'response.create', model: 'fixture' }));
+    await assert.rejects(f.reconnect(lease));
+    await received;
+    assert.equal(f.requests.length, 1);
   } finally { await f.close(); }
 });

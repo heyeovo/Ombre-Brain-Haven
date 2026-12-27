@@ -42,7 +42,11 @@ export class CacheGate {
     return this.pending;
   }
   observe(event) {
-    if (['error', 'response.failed', 'response.incomplete'].includes(event.type)) throw new Error('upstream_failed');
+    if (['error', 'response.failed', 'response.incomplete'].includes(event.type)) {
+      const code = event.response?.error?.code || event.error?.code || event.code;
+      const known = ['subscription_sharing_usage_limit_exceeded', 'context_length_exceeded', 'rate_limit_exceeded', 'usage_limit_reached', 'server_error'];
+      throw new Error(known.includes(code) ? code : 'upstream_failed');
+    }
     if (event.type !== 'response.completed') return null;
     if (!this.pending || event.response?.status !== 'completed') throw new Error('unexpected_completion');
     const u = event.response.usage;
@@ -69,15 +73,24 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
   function fail(lease, code) {
-    if (lease.gate.stopped) return;
+    if (lease.retired || lease.gate.stopped) return;
     lease.gate.stopped = code; emit({ event: 'transport_error', lease: lease.id, code });
     for (const socket of lease.sockets) socket.terminate();
   }
   server.on('upgrade', (req, socket, head) => {
-    const lease = leases.get((req.headers.authorization || '').replace(/^Bearer /, ''));
-    if (!lease || lease.gate.stopped || req.url !== '/v1/responses' || lease.sockets.size) { socket.destroy(); return; }
+    const previous = leases.get((req.headers.authorization || '').replace(/^Bearer /, ''));
+    if (!previous || previous.gate.stopped || req.url !== '/v1/responses') { socket.destroy(); return; }
+    // A completed prewarm or tool step may leave both sockets open. Only
+    // replace an idle pair. Never replay a queued or in-flight frame.
+    if (previous.gate.pending || (previous.sockets.size && !previous.idle)) {
+      socket.end('HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
     wss.handleUpgrade(req, socket, head, down => {
-      lease.sockets.add(down);
+      const lease = { ...previous, sockets: new Set([down]), idle: false };
+      leases.set(lease.id, lease);
+      previous.retired = true;
+      for (const old of previous.sockets) old.terminate();
       let queued = [], bytes = 0;
       down.on('message', data => { bytes += data.length; if (bytes > 8 * 1024 * 1024) fail(lease, 'proxy_buffer_limit'); else queued.push(data.toString()); });
       // Authentication and refresh go through the SAME official client and refresh lock.
@@ -85,9 +98,10 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
       void (async () => {
         const scope = createHash('sha256').update(lease.profile).digest('hex');
         const { client } = await connect(root, scope, keyFile);
-        if (down.readyState !== WebSocket.OPEN || lease.gate.stopped) return;
+        if (lease.retired || down.readyState !== WebSocket.OPEN || lease.gate.stopped) return;
         await client.streamResponse({ model: lease.model, input: [], expectedProfileId: lease.connection,
           responseTransport: async (token, _options, signal) => {
+            if (lease.retired || lease.gate.stopped || down.readyState !== WebSocket.OPEN) return;
             const safeHeaders = Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
               ['openai-beta', 'originator', 'version', 'session_id', 'x-codex-beta-features'].includes(key)));
             // Pinned app-server uses hyphens. Only relay native UUIDs, never
@@ -102,6 +116,8 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
               const up = new WebSocket(upstream, { headers: { ...safeHeaders, Authorization: `Bearer ${token}` }, handshakeTimeout: 15000 });
               lease.sockets.add(up);
               const send = data => {
+                if (lease.retired || lease.gate.stopped) return;
+                lease.idle = false;
                 try {
                   const body = JSON.parse(data);
                   if (body.model !== lease.model) throw new Error('model_mismatch');
@@ -110,17 +126,19 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
                   emit({ event: 'inference_sent', lease: lease.id, ...evidence });
                   up.send(projected === body ? data : JSON.stringify(projected));
                 }
-                catch (error) { fail(lease, error.message); }
+                catch (error) { fail(lease, error instanceof SyntaxError ? 'invalid_worker_frame' : error.message); }
               };
               up.on('open', () => {
                 down.removeAllListeners('message'); down.on('message', data => send(data.toString()));
                 for (const data of queued) send(data); queued = [];
               });
               up.on('message', data => {
+                if (lease.retired || lease.gate.stopped) return;
                 try {
                   const event = JSON.parse(data.toString());
                   if (event.response?.model && event.response.model !== lease.model) throw new Error('model_mismatch');
                   const evidence = lease.gate.observe(event);
+                  if (evidence) lease.idle = true;
                   if (evidence) emit({ event: 'inference_completed', lease: lease.id, ...evidence });
                   if (!lease.gate.stopped && down.readyState === WebSocket.OPEN) down.send(data.toString());
                 } catch (error) {
@@ -128,7 +146,7 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
                     emit({ event: 'inference_completed', lease: lease.id, ...lease.gate.failedEvidence });
                     lease.gate.failedEvidence = null;
                   }
-                  fail(lease, error.message);
+                  fail(lease, error instanceof SyntaxError ? 'invalid_upstream_frame' : error.message);
                 }
               });
               up.on('error', () => { fail(lease, 'upstream_socket_error'); reject(new Error('upstream_socket_error')); });
@@ -140,7 +158,7 @@ export function startTransport({ emit, root, keyFile, host = '0.0.0.0', port = 9
         });
       })().catch(() => fail(lease, 'connection_unavailable'));
       down.on('close', () => { lease.sockets.delete(down); });
-      down.on('error', () => fail(lease, 'worker_socket_error'));
+      down.on('error', error => fail(lease, error.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' ? 'proxy_buffer_limit' : 'worker_socket_error'));
     });
   });
   server.listen(port, host);

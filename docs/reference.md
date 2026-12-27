@@ -151,6 +151,8 @@ OMBRE_SCORING_WARMTH_BOOST= # 温暖偏置初始值
 
 ## REST API
 
+`POST /api/conversation/attachment` 的 multipart `kind=voice` 接受 WebM、MP4、Ogg Opus 或标准单声道 16 kHz PCM16 WAV，最大 4 MiB。GET 必须匹配 profile 和 session，不提供通用 prompt 视图。语音不进图片或文件附件列表；同 profile、session 的 `conversation_turns.request_id = voice-<attachment_id>` 保留原声，未发出的暂存随 24 小时清理，永久删除窗口沿用附件清理。
+
 ### Claude 公网 MCP
 
 Brain 对 `/mcp`、`/sse`、`/messages` 及子路径逐请求校验单个 `Authorization: Bearer <key>`。无效或未配置时返回 401。密钥不放入查询参数，不签发令牌，不使用授权数据库，也不提供旧 OAuth 发现、授权或换票路由。
@@ -242,7 +244,7 @@ GET  /api/gpt-subscription/connection    # configured/status/sharing/connection_
 POST /api/gpt-subscription/connection    # {action:"select",connection_id} 或 {action:"disconnect"}
 GET  /api/gpt-subscription/connections   # 当前 Haven profile 内的授权登记列表，不返回个人身份或令牌
 GET  /api/gpt-subscription/models        # {ok,models:[{slug,displayName}]}；按账号当前目录顺序，保留 visibility=list，以及 visibility=hide 的 gpt-5.6-sol/gpt-5.6-terra；不补造目录中缺失的模型
-POST /api/gpt-subscription/responses     # 文字、多轮用户图片及命名空间函数续接；下述 SSE 契约
+POST /api/gpt-subscription/responses     # 文字、Astra 单段 WAV、多轮用户图片及命名空间函数续接；下述 SSE 契约
 POST /api/gpt-subscription/cancel        # {request_id} → {ok,cancel_requested,request_id}
 POST /api/gpt-subscription/work          # 独立工作控制，见「独立 GPT 工作运行时」
 ```
@@ -250,6 +252,8 @@ POST /api/gpt-subscription/work          # 独立工作控制，见「独立 GPT
 连接状态为 `disconnected | connecting | connected | reauth_required`；另有 `configured`、`login_method=local_ssh_import`、`usage_url`。未配置密钥时 connection GET 返回 `configured:false`，其余请求明确失败，不回退到其他付款线路。`connected` 表示已保存授权；真正使用前在锁内检查并按需刷新。状态中的 `error` 优先于状态标签：密钥/存储问题应修复原文件，不应通过重新登录覆盖。
 
 基本请求正文含 request_id、model、input 和可选 instructions。最多 2000 个输入项，含图片的完整请求上限 64 MiB，扣除图片 data URL 后仍限 4 MiB。Gateway 按紧凑 JSON 的 UTF-8 字节数校验，两项都预留 1 KiB 用于私有管道。文字项采用 `{role:"user"|"assistant"|"developer",content:string}`。多轮 user 消息可各带一组 `[input_text, ...input_image]`，每组 1–4 张图片。审计中单条 user 消息的字节数上限同步为 16 MiB，只保存摘要。每张仅支持解码后不超过 2 MiB 的 JPEG、PNG 或 WebP base64 data URL。Dashboard 可提供含 function 的 namespace tools 和 `include:["reasoning.encrypted_content"]`。续接沿用 request_id，内部 step 为 1–4，并追加前段助手输出和按 call_id 匹配的结果，结果每项最多 8 KiB。这里仅允许受支持的工具输入项，拒绝其他附件、profile、store、conversation 和 previous_response_id。向官方固定 `POST https://api.openai.com/v1/responses` 发 `store:false,stream:true`，不继承环境中的 Platform Key、组织、项目或自定义请求头；HTTP 429 不自动重试。
+
+`gpt-6.3-astra` 另允许每请求一条 user 消息含 `[input_text, {type:"input_audio",audio_url:"data:audio/wav;base64,…"}]`，仅接受标准 44 字节头、16 kHz 单声道 PCM16、最长两分钟。与图片一样，data URL 仅计入完整请求上限。Dashboard 的独立转写无工具、无历史；原声直发走普通聊天审计与工具续接，后续轮次不重传录音。
 
 Dashboard 使用的 SSE 数据带同名 `type` 和客户端 `request_id`。
 
@@ -657,6 +661,8 @@ grep -oE "@mcp\.custom_route\(\"[^\"]*\"" server.py
 订阅模型目录只透传有效的正整数 `context_window/max_output_tokens` 为 `contextWindow/maxOutputTokens`，以及上游声明的支持力度/默认力度；缺失不推断或补固定容量。会话 `gpt_subscription_overrides` 接受独立的 `model/effort`，继续使用现有按 profile/session 隔离的 JSON 持久层，不新增表结构。`reasoning` 请求允许有效的 `effort` 和/或 `summary:"auto"` 并原样纳入真实请求与审计 body hash。审计兼容旧 null 模型容量和新目录容量，应用预算允许未知 null。
 
 ### 独立 GPT 工作运行时
+
+GPT 工作轮次保存时，若当前 profile 已开启并配齐 Bark，完成或失败会在同一事务写入一条 `work_result` 通知，按 profile 和 turn 去重。通知只含固定状态和工作窗口深链，不发送原文；主动取消不提醒，不依赖主动唤醒日程。
 
 工作受理前拒绝无法编码为 UTF-8 的损坏文字，不建立无法发送/保存的请求。原生审批提供 `availableDecisions` 时只发送其允许的单次决策；只提供 cancel 的命令提示将用户拒绝映射为 cancel，不扩大为会话或永久权限。
 

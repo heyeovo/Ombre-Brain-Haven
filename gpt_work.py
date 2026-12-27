@@ -565,7 +565,7 @@ class GPTWorkService:
         result = self.state.commit_conversation_turn(profile_id=profile, session_id=session, persona_id=body['persona_id'],
             request_id=request, expected_last_round_id=body['expected_last_round_id'], user_text=body['text'],
             assistant_text='\n\n'.join(text_items.values()), model=body['model'], source='gpt_subscription', client='ob2-gpt-work',
-            route='/api/cc-chat-gpt-work', recalled_bucket_ids=body.get('recalled_ids', []),
+            route='/api/cc-chat-gpt-work', recalled_bucket_ids=body.get('recalled_ids', []), work_outcome=final,
             raw_json=json.dumps({'runtime': 'codex_app_server', 'engine': 'gpt_subscription', 'mode': 'work', 'model': body['model'], 'outcome': final,
                 'native_thread_id': self.store.thread(profile, session)['thread_id'], 'native_turn_id': current['turn_id'],
                 'usage': tokens, 'inference_evidence': usage or None, 'process': process, 'tools': list(tool_records.values()),

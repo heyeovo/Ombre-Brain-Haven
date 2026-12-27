@@ -7,6 +7,7 @@ import random
 import re
 import uuid
 import zipfile
+from voice_audio import valid_voice_wav
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -2202,10 +2203,27 @@ class GatewayStateStore:
         if not safe_session_id:
             raise ValueError("session_id is required")
         safe_origin = "assistant" if str(origin or "").strip().lower() == "assistant" else "user"
-        safe_kind = "file" if str(kind or "").strip().lower() == "file" else "image"
+        safe_kind = str(kind or "image").strip().lower()
+        if safe_kind not in {"image", "file", "voice"}:
+            raise ValueError("unsupported attachment kind")
         if not data:
             raise ValueError("attachment is empty")
-        if safe_kind == "image":
+        if safe_kind == "voice":
+            if len(data) > 4 * 1024 * 1024:
+                raise ValueError("voice must not exceed 4 MB")
+            if valid_voice_wav(data):
+                mime_type, suffix = "audio/wav", ".wav"
+            elif data.startswith(b"\x1aE\xdf\xa3") and b"webm" in data[:128]:
+                mime_type, suffix = "audio/webm", ".webm"
+            elif data[4:8] == b"ftyp" and len(data) >= 16:
+                mime_type, suffix = "audio/mp4", ".mp4"
+            elif data.startswith(b"OggS") and b"OpusHead" in data[:128]:
+                mime_type, suffix = "audio/ogg", ".ogg"
+            else:
+                raise ValueError("unsupported voice format")
+            safe_origin, safe_text_content = "user", ""
+            image_width = image_height = estimated_tokens = 0
+        elif safe_kind == "image":
             if len(data) > 2 * 1024 * 1024:
                 raise ValueError("compressed image must not exceed 2 MB")
             mime_type, suffix = self._attachment_mime(data)
@@ -2454,6 +2472,12 @@ class GatewayStateStore:
             SELECT profile_id, attachment_id, session_id
             FROM conversation_attachments
             WHERE turn_id IS NULL AND cleared_at IS NULL AND origin != 'assistant' AND created_at < ?
+              AND (kind != 'voice' OR NOT EXISTS (
+                SELECT 1 FROM conversation_turns AS turns
+                WHERE turns.profile_id = conversation_attachments.profile_id
+                  AND turns.session_id = conversation_attachments.session_id
+                  AND turns.request_id = 'voice-' || conversation_attachments.attachment_id
+              ))
             """,
             (cutoff,),
         ).fetchall()
@@ -2869,6 +2893,7 @@ class GatewayStateStore:
         breath_bucket_ids: list[str] | None = None,
         lane_id: str = "",
         agent_wake_update: dict[str, Any] | None = None,
+        work_outcome: str = "",
         created_at: datetime | None = None,
     ) -> dict[str, Any]:
         """Strict idempotent compare-and-append for cc/selfhost conversation turns."""
@@ -2959,6 +2984,8 @@ class GatewayStateStore:
                 if any(item not in by_id for item in requested_attachment_ids):
                     raise ValueError("attachment not found")
                 attachment_rows = [by_id[item] for item in requested_attachment_ids]
+                if any(row["kind"] == "voice" for row in attachment_rows):
+                    raise ValueError("voice is playback only")
             legacy_fingerprint_payload = {
                 "session_id": safe_session_id,
                 "persona_id": safe_persona_id,
@@ -3275,6 +3302,9 @@ class GatewayStateStore:
                     UPDATE agent_wake_runs SET status='completed', completed_at=?, turn_id=?, updated_at=?
                     WHERE wake_id=? AND profile_id=? AND session_id=? AND lane_id=?
                 """, (created_iso, turn_id, created_iso, safe_request_id, safe_profile_id, safe_session_id, GPT_WAKE_LANE))
+            if work_outcome and safe_turn_kind == 'user' and client == 'ob2-gpt-work' and source_name == GPT_WAKE_LANE:
+                BarkNotificationStore.enqueue_work_result(conn, profile_id=safe_profile_id, session_id=safe_session_id,
+                    turn_id=turn_id, outcome=work_outcome, created_at=created_iso)
             if safe_turn_kind == "agent_wake" and str(assistant_text or "").strip():
                 wake_metadata = wake_update.get("agent_wake")
                 delivery = wake_metadata.get("delivery", "loud") if isinstance(wake_metadata, dict) else "loud"

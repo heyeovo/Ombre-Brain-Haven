@@ -59,3 +59,6 @@ Haven modifications (multi-image input):
 - `src/types.ts` and `src/responses.ts` accept up to four inline images per user message across turns;
   `../test/contracts.test.mjs` verifies the wire shape and rejects a fifth image in a message.
   Upstream tests remain unchanged.
+
+Haven audio input: `src/types.ts` and `src/responses.ts` allow a single inline WAV
+on gpt-6.3-astra. Gateway validates the PCM header and duration. Streaming is unchanged.

@@ -105,6 +105,23 @@ function helper(f, command, extra = {}) {
   });
 }
 
+test('forwards one inline WAV to Astra without rewriting the audio or stream', async (t) => {
+  const audio = { type: 'input_audio', audio_url: 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==' };
+  const text = { type: 'input_text', text: '听录音' };
+  const input = [{ role: 'user', content: [text, audio] }];
+  const mock = t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body).input, input);
+    return new Response('data: {"type":"response.completed","response":{"status":"completed"}}\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const send = (messages, model = 'gpt-6.3-astra') => streamResponse('synthetic', { model, input: messages }, new AbortController().signal);
+  await send(input);
+  await assert.rejects(send(input, 'other'), { code: 'invalid_request' });
+  await assert.rejects(send([...input, ...input]), { code: 'invalid_request' });
+  await assert.rejects(send([{ role: 'user', content: [text, { ...audio, audio_url: 'https://example.org' }] }]), { code: 'invalid_request' });
+  assert.equal(mock.mock.callCount(), 1);
+});
+
 test('forwards image history and four new images unchanged, rejects a fifth before HTTP', async (t) => {
   const input = [{ role: 'user', content: [{ type: 'input_text', text: '看图' },
     { type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=', detail: 'auto' }] }];

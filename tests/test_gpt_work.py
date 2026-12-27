@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from gateway_state import GatewayStateStore
+from bark_notifications import BarkNotificationStore
 from gpt_work_store import GPTWorkStore, WorkConflict
 from gpt_work import GPTWorkService
 
@@ -142,6 +143,23 @@ class WorkLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([g['scope'] for g in result['grants']], ['session'])
         self.state.permanently_delete_conversation_session(profile_id='p', session_id='s')
         self.assertEqual(reopened.grants('p', 's'), [])
+
+    async def test_work_notification_follows_saved_outcome_and_bark_switch(self):
+        database = str(Path(self.temp.name) / 'state.db')
+        bark = BarkNotificationStore(database)
+        for index, outcome in enumerate(['completed', 'cancelled', 'failed', 'completed']):
+            if index == 1:
+                bark.save_config(profile_id='p', changes={'enabled': True, 'server_url': 'https://api.day.app',
+                    'device_key': 'synthetic-device-key', 'dashboard_base_url': 'https://dashboard.example.com'})
+            for attempt in range(2):
+                self.state.commit_conversation_turn(profile_id='p', session_id='s', persona_id='ombre',
+                    request_id=f'work-{index}', expected_last_round_id=index, user_text='private task',
+                    assistant_text='private answer', source='gpt_subscription', client='ob2-gpt-work', work_outcome=outcome)
+        with sqlite3.connect(database) as conn:
+            rows = conn.execute('SELECT title, body, deep_link FROM notification_outbox ORDER BY id').fetchall()
+        self.assertEqual([row[0] for row in rows], ['GPT 工作异常结束', 'GPT 工作完成'])
+        self.assertNotIn('private', str(rows))
+        self.assertEqual(rows[0][2], 'https://dashboard.example.com/cc?session_id=s')
 
     async def test_complete_only_after_haven_save_and_no_second_dispatch(self):
         emitted = False

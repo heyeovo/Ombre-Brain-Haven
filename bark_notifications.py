@@ -298,6 +298,25 @@ class BarkNotificationStore:
         return version, segments
 
     @classmethod
+    def enqueue_work_result(cls, conn: sqlite3.Connection, *, profile_id: str, session_id: str,
+                            turn_id: int, outcome: str, created_at: str) -> None:
+        if outcome not in ('completed', 'failed'):
+            return
+        row = conn.execute('SELECT * FROM bark_profile_configs WHERE profile_id = ?', (profile_id,)).fetchone()
+        config = cls._config_payload(row, profile_id)
+        if not all(config.get(key) for key in ('enabled', 'server_url', 'device_key', 'dashboard_base_url')):
+            return
+        key = f'work:{profile_id}:{turn_id}'
+        link = f"{config['dashboard_base_url'].rstrip('/')}/cc?session_id={quote(session_id, safe='')}"
+        title = 'GPT 工作完成' if outcome == 'completed' else 'GPT 工作异常结束'
+        conn.execute('''INSERT OR IGNORE INTO notification_outbox
+            (idempotency_key, batch_key, notification_kind, profile_id, session_id, lane_id, turn_id,
+             title, body, group_name, deep_link, next_attempt_at, created_at, updated_at)
+            VALUES (?, ?, 'work_result', ?, ?, 'gpt_subscription', ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (key, key, profile_id, session_id, turn_id, title, '点击返回工作窗口查看。',
+             f'cc:{session_id}', link, created_at, created_at, created_at))
+
+    @classmethod
     def enqueue_agent_wake_for_turn(
         cls,
         conn: sqlite3.Connection,

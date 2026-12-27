@@ -6,6 +6,8 @@ Runtime request handles are deliberately disposable. Window 2 owns durable turns
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -16,6 +18,7 @@ import stat
 import time
 from pathlib import Path
 from typing import AsyncIterator
+from voice_audio import valid_voice_wav
 
 HELPER = Path(__file__).resolve().parent / "integrations" / "gpt_subscription" / "helper.mjs"
 MAX_TEXT_BYTES = 4 * 1024 * 1024
@@ -79,7 +82,8 @@ def validate_request(body: object) -> dict:
         raise GPTSubscriptionError("invalid_request", "工具选项需要工具定义。", 400)
     if "tool_choice" in body and (not step or body["tool_choice"] != "none"):
         raise GPTSubscriptionError("invalid_request", "GPT 工具选择无效。", 400)
-    image_bytes = 0
+    media_bytes = 0
+    has_audio = False
     for message in messages:
         if step and valid_tool_input(message):
             continue
@@ -93,6 +97,22 @@ def validate_request(body: object) -> dict:
                 or not isinstance(content[0], dict) or set(content[0]) != {"type", "text"}
                 or content[0]["type"] != "input_text" or not isinstance(content[0]["text"], str)):
             raise GPTSubscriptionError("unsupported_capability", "每条用户消息可附 1 至 4 张图片。", 400)
+        if len(content) == 2 and isinstance(content[1], dict) and content[1].get('type') == 'input_audio':
+            audio = content[1]
+            url = audio.get('audio_url')
+            prefix = 'data:audio/wav;base64,'
+            if (has_audio or body['model'] != 'gpt-6.3-astra' or set(audio) != {'type', 'audio_url'}
+                    or not isinstance(url, str) or not url.startswith(prefix) or len(url) > 5_120_100):
+                raise GPTSubscriptionError('invalid_request', '只允许一段 Astra WAV 录音。', 400)
+            try:
+                decoded = base64.b64decode(url[len(prefix):], validate=True)
+            except (ValueError, binascii.Error):
+                decoded = b''
+            if not valid_voice_wav(decoded):
+                raise GPTSubscriptionError('invalid_request', '录音必须为两分钟内的单声道 16 kHz PCM16 WAV。', 400)
+            media_bytes += len(url)
+            has_audio = True
+            continue
         for picture in content[1:]:
             if (not isinstance(picture, dict) or set(picture) != {"type", "image_url", "detail"}
                     or picture["type"] != "input_image" or picture["detail"] != "auto"):
@@ -105,11 +125,11 @@ def validate_request(body: object) -> dict:
                     or not encoded or len(encoded) % 4 or len(encoded) // 4 * 3 - (len(encoded) - len(encoded.rstrip("="))) > 2 * 1024 * 1024
                     or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", encoded)):
                 raise GPTSubscriptionError("invalid_request", "图片格式无效或超过 2 MB。", 400)
-            image_bytes += len(image_url)
+            media_bytes += len(image_url)
     if "instructions" in body and not isinstance(body["instructions"], str):
         raise GPTSubscriptionError("invalid_request", "instructions 必须为文字。", 400)
     size = len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode())
-    if size > MAX_BODY_BYTES - 1024 or size - image_bytes > MAX_TEXT_BYTES - 1024:
+    if size > MAX_BODY_BYTES - 1024 or size - media_bytes > MAX_TEXT_BYTES - 1024:
         raise GPTSubscriptionError("invalid_request", "请求过大，请缩短上下文。", 413)
     return {k: v for k, v in body.items() if k not in {"request_id", "step"}}
 

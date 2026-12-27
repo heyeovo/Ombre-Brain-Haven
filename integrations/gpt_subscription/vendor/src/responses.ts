@@ -122,6 +122,7 @@ export async function streamResponse(
   signal: AbortSignal,
 ): Promise<{ text: string }> {
   const input = typeof options.input === "string" ? [{ role: "user" as const, content: options.input }] : options.input;
+  let hasAudio = false;
   if (!Array.isArray(input) || input.some((message) => {
     if (!isObject(message)) return true;
     if (options.tools && "type" in message &&
@@ -132,6 +133,14 @@ export async function streamResponse(
     if (message.role !== "user" || !Array.isArray(message.content) || message.content.length < 2 || message.content.length > 5) return true;
     const [text, ...pictures] = message.content;
     if (!isObject(text) || Object.keys(text).length !== 2 || text.type !== "input_text" || typeof text.text !== "string") return true;
+    const audio = pictures[0];
+    if (pictures.length === 1 && isObject(audio) && audio.type === "input_audio") {
+      if (hasAudio || options.model !== "gpt-6.3-astra" || Object.keys(audio).length !== 2 ||
+          typeof audio.audio_url !== "string" || audio.audio_url.length > 5_120_100 ||
+          !/^data:audio\/wav;base64,UklGR[A-Za-z0-9+/]+={0,2}$/.test(audio.audio_url)) return true;
+      hasAudio = true;
+      return false;
+    }
     return pictures.some((picture) => {
       if (!isObject(picture) || Object.keys(picture).length !== 3 || picture.type !== "input_image" ||
           picture.detail !== "auto" || typeof picture.image_url !== "string") return true;
@@ -143,7 +152,7 @@ export async function streamResponse(
       return false;
     });
   })) {
-    throw new ChatGPTError("invalid_request", "Use text messages and up to four inline images per user message. Put system guidance in instructions.");
+    throw new ChatGPTError("invalid_request", "Use text, up to four inline images per user message, or one Astra WAV recording.");
   }
 
   // The DevKit supplies the selected ChatGPT account's refreshed OAuth token.
@@ -188,7 +197,7 @@ export async function streamResponse(
       await options.onRequest({ body_hash });
       requestSignal.throwIfAborted();
     }
-    const result = await client.responses.create(body, { signal: requestSignal, headers: { accept: "text/event-stream" } }).withResponse();
+    const result = await client.responses.create({ ...body, input: body.input as OpenAI.Responses.ResponseInput }, { signal: requestSignal, headers: { accept: "text/event-stream" } }).withResponse();
     response = result.response;
     options.onReceipt?.({ ...(result.request_id && /^[a-zA-Z0-9_-]{1,160}$/.test(result.request_id) ? { requestId: result.request_id } : {}) });
     const headerQuotas = quotaHeaders(response.headers);

@@ -3175,11 +3175,13 @@ class GatewayService:
             )
             if not item:
                 return JSONResponse({"error": "attachment not found"}, status_code=404)
-            if session_id and str(item.get("session_id") or "") != session_id:
+            if (session_id or item.get("kind") == "voice") and str(item.get("session_id") or "") != session_id:
                 return JSONResponse({"error": "attachment not found"}, status_code=404)
             if not path or item.get("cleared"):
                 return JSONResponse({"error": "attachment was cleared"}, status_code=410)
             if request.query_params.get("view") == "prompt":
+                if item.get("kind") == "voice":
+                    return JSONResponse({"error": "voice is playback only"}, status_code=400)
                 prompt_item, prompt_text = self.state_store.get_conversation_attachment_text(
                     profile_id=profile_id,
                     attachment_id=attachment_id,

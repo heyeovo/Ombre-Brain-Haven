@@ -72,6 +72,9 @@ export interface ChatGPTConfig {
 }
 
 export type ResponseInputMessage = {
+  role: "user";
+  content: [{ type: "input_text"; text: string }, { type: "input_audio"; audio_url: string }];
+} | {
   role: "user" | "assistant" | "developer";
   content: string;
 } | {

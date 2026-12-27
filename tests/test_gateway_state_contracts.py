@@ -366,6 +366,24 @@ class GatewayStateContractsTest(unittest.TestCase):
             attachment_ids=attachment_ids,
         )
 
+    def test_voice_retention_requires_matching_session_and_request(self):
+        store = self.make_store()
+        def upload(session, data=b"\x1aE\xdf\xa3webm-audio"):
+            return store.create_conversation_attachment(profile_id="default", session_id=session,
+                filename="voice.webm", kind="voice", data=data)["id"]
+        with self.assertRaises(ValueError):
+            upload("session-1", b"not audio")
+        saved = upload("session-1")
+        other = upload("session-2")
+        self.commit(store, request_id="voice-" + saved, expected=0)
+        self.commit(store, request_id="voice-" + other, expected=1)
+        with store._connect() as conn:
+            conn.execute("UPDATE conversation_attachments SET created_at='2000-01-01'")
+        self.assertEqual(store.cleanup_staged_conversation_attachments(), 1)
+        self.assertTrue(store.get_conversation_attachment(profile_id="default", attachment_id=saved)[1])
+        self.assertFalse(store.get_conversation_attachment(profile_id="other", attachment_id=saved)[1])
+        self.assertFalse(store.get_conversation_attachment(profile_id="default", attachment_id=other)[1])
+
     def test_attachment_is_bound_to_strict_turn_and_clear_keeps_placeholder(self):
         store = self.make_store()
         attachment = store.create_conversation_attachment(

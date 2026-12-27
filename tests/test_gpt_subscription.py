@@ -128,6 +128,18 @@ class GPTSubscriptionContractTest(unittest.IsolatedAsyncioTestCase):
                 validate_request(self.body(**changes))
         self.assertEqual(validate_request(self.body())["input"][0]["content"], "text")
 
+    async def test_native_voice_is_one_bounded_astra_wav(self):
+        url = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA=='
+        def message(value):
+            return {'role': 'user', 'content': [{'type': 'input_text', 'text': '听录音'},
+                                                {'type': 'input_audio', 'audio_url': value}]}
+        body = self.body(model='gpt-6.3-astra', input=[message(url)])
+        self.assertEqual(validate_request(body)['input'], body['input'])
+        for change in [{'model': 'other'}, {'input': [message(url)] * 2}, {'input': [message('https://example.org')]},
+                       {'input': [message(url[:-4])]}, {'input': [message(url.replace('wav', 'mp3'))]}]:
+            with self.assertRaises(GPTSubscriptionError):
+                validate_request({**body, **change})
+
     async def test_contract_accepts_four_images_per_user_and_multiple_rounds(self):
         picture = {"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U=", "detail": "auto"}
         message = {"role": "user", "content": [{"type": "input_text", "text": "看图"}, picture]}

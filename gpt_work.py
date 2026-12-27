@@ -103,6 +103,18 @@ class GPTWorkService:
         if request is not None and (not isinstance(request, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', request)):
             raise ValueError('invalid_request_id')
         setting = self.session(profile, session)
+        def check_permission(value):
+            if (not isinstance(value, dict) or value.get('scope') not in ('session', 'always')
+                    or not isinstance(value.get('key'), str) or not re.fullmatch('[0-9a-f]{64}', value['key'])):
+                raise ValueError('invalid_grant')
+
+        if action in ('grants', 'revoke'):
+            if setting.get('mode') != 'work' or setting.get('local_engine_preference') != 'gpt_subscription':
+                raise WorkConflict('independent_work_window_required')
+            if action == 'revoke':
+                check_permission(body)
+                self.store.remove_grant(profile, session if body['scope'] == 'session' else '', body['key'])
+            return {'ok': True, 'grants': self.store.grants(profile, session)}
         if action == 'start':
             try:
                 json.dumps(body, ensure_ascii=False).encode('utf-8')
@@ -160,6 +172,8 @@ class GPTWorkService:
                     item['displayArguments'] = args.get('arguments', {})
             return {'ok': True, 'request_id': row['request_id'], 'state': row['state'], 'outcome': row['outcome'],
                     'error': row['error'], 'events': events,
+                    'workspace_root': '/workspaces/' + self.store.scope(profile, session),
+                    'grants': self.store.grants(profile, session) if pending else [],
                     'pending': pending, 'native_thread_id': native['thread_id'] if native else None,
                     'active_turn': {'request_id': row['request_id'], 'user_text': json.loads(row['input_json'])['text'], 'started_at': row['started_at'] * 1000}}
         if action == 'stop':
@@ -196,7 +210,12 @@ class GPTWorkService:
                         decision = 'cancel'
                     else:
                         raise WorkConflict('approval_decision_unavailable')
-                self.store.reply(profile, row['request_id'], rpc, {'decision': decision})
+                grant = body.get('grant')
+                if grant is not None:
+                    check_permission(grant)
+                    if decision != 'accept' or not isinstance(grant.get('label'), str) or not 0 < len(grant['label']) <= 200:
+                        raise ValueError('invalid_grant')
+                self.store.reply(profile, row['request_id'], rpc, {'decision': decision}, grant=grant)
             return {'ok': True}
         raise ValueError('invalid_work_action')
 
@@ -293,9 +312,17 @@ class GPTWorkService:
                 self.leases[lease] = row
                 prior = self.store.prior_inferences(profile, session)
                 await self.proxy({'op': 'bind', 'lease': lease, 'profile': profile, 'model': body['model'], 'connection': connection_id, 'prior': prior})
-                await self.worker(scope, 'bind', lease=lease, proxy_url=self.proxy_url)
+                binding = await self.worker(scope, 'bind', lease=lease, proxy_url=self.proxy_url, project_profile=profile)
                 params = {'model': body['model'], 'modelProvider': 'haven_work', 'developerInstructions': body['developer_instructions'],
                           'allowProviderModelFallback': False}
+                if binding and binding.get('projects'):
+                    params['developerInstructions'] += (
+                        '\n当前工作窗口下的 dashboard 和 haven 分别是 Dashboard 与 Haven 的独立持久副本。'
+                        '项目状态：' + json.dumps(binding['projects']) +
+                        '。ready 为新副本，existing 保留了原副本，conflict 表示已有同名文件，unavailable 表示准备失败。'
+                        '先核对 git status -sb，按需 git fetch origin，不覆盖现有成果。用普通 git 命令和 origin，'
+                        '明确指定单个目标分支。开发分支可直接提交推送，main 会部署，必须经用户批准。'
+                        '遇到冲突或准备失败请告知用户，不自行删除目录、索取密钥或改写远端地址。')
                 if thread['thread_id']:
                     params.pop('allowProviderModelFallback', None)  # Not a field in pinned ThreadResumeParams.
                     params['threadId'] = thread['thread_id']

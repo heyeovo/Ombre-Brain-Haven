@@ -215,6 +215,8 @@ Webhook 推送格式（JSON）：
 | `GPT_WORK_PROXY_HOST` | Gateway；默认 127.0.0.1 | 工作代理监听地址。跨容器部署时指定 Gateway 在专用控制网络中的地址，不能监听所有网卡。 |
 | `GPT_WORK_PROXY_PORT` | Gateway；9124 | WS-only 代理监听端口，不发布公网；一个工作监督实例独占 |
 | `CODEX_WORK_CONTROL_TOKEN` | worker；无默认 | 与 Gateway 控制令牌匹配；仅可信 supervisor 环境可读 |
+| `CODEX_PROJECT_PROFILE` | worker；默认空 | 仅允许与 Gateway 服务端 profile 完全一致的工作窗口接入两个项目，须同时配置下项。取消配置会关闭 Git 中转，已有工作文件仍保留。 |
+| `CODEX_PROJECT_TOKEN` | worker；默认空 | 只授权 heyeovo/ob-dashboard2 和 heyeovo/Ombre-Brain-Haven 的仓库内容读写令牌。由部署密钥注入，不放入 Git URL、原生工作环境或项目文件。不授予管理或工作流修改权限。 |
 | `CODEX_WORK_PORT` | worker；9130 | 私有控制与 health 监听端口 |
 | `CODEX_WORK_STATE` | worker；`/state` | root 独占监督日志/UID 映射目录；另固定 `/native` 原生历史卷和 `/workspaces` 工作卷 |
 

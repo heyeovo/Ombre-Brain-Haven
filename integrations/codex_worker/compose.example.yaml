@@ -15,6 +15,8 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       CODEX_WORK_CONTROL_TOKEN: ${GPT_WORK_CONTROL_TOKEN:?set a random control token}
+      CODEX_PROJECT_TOKEN: ${CODEX_PROJECT_TOKEN:-}
+      CODEX_PROJECT_PROFILE: ${CODEX_PROJECT_PROFILE:-}
     volumes:
       - codex-supervisor:/state
       - codex-native:/native

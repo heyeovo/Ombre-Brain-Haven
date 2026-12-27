@@ -5648,7 +5648,7 @@ class GatewayStateStore:
         conn = self._connect()
         rows = conn.execute(
             f"""
-            SELECT id, profile_id, session_id, round_id,
+            SELECT id, profile_id, session_id, round_id, request_id,
                    user_message_id, assistant_message_id, chat_day, created_at,
                    user_text, assistant_text, model, client, route, source, turn_kind, raw_json
             FROM conversation_turns
@@ -5683,6 +5683,7 @@ class GatewayStateStore:
                 "profile_id": row["profile_id"],
                 "session_id": row["session_id"],
                 "round_id": row["round_id"],
+                "request_id": row["request_id"] or "",
                 "user_message_id": row["user_message_id"] or f"turn_{row['id']}_user",
                 "assistant_message_id": row["assistant_message_id"] or f"turn_{row['id']}_assistant",
                 "chat_day": row["chat_day"] or _conversation_chat_day(row["created_at"]),

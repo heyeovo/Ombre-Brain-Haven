@@ -8,7 +8,7 @@
 - `/state` 是可信监督进程独占的控制日志及 UID 分配表；`/native` 是原生历史专用卷；`/workspaces` 是独立工作目录卷。三个卷必须一起保留，不能只备份 Thread ID。
 - 每窗口使用不同的非 root UID、0700 原生目录和工作目录。工具不继承监督进程环境，无法读取 root 进程的控制令牌。监督进程本身以 root 运行，仅保留 SETUID、SETGID、CHOWN、KILL、DAC_OVERRIDE，分别用于分配隔离 UID、目录归属、停止全部同 UID 后代及读取/删除其他 UID 的 0700 原生目录；工具进程降权后没有这些 capabilities，且有 no-new-privileges。启动时拒绝 native/workspace 卷中缺少 UID 映射的目录，避免不配套恢复后复用 UID。
 - 这是不同于临时实验的正式配置：不能把同 UID 的控制服务和 `danger-full-access` 工具放在一起。原生 `danger-full-access` 仅在上述外部容器 + UID 边界内使用；`untrusted` 审批策略由服务端强制覆盖，浏览器无法选择策略或 cwd。
-- 不挂载 Haven 数据、真实授权、加密密钥、宿主 home、Docker socket。主项目如需读取，必须另行审核并只读挂载；每窗口默认可写的 `/workspaces/<scope>` 已持久化，不会直接修改部署主仓。
+- 不挂载 Haven 数据、真实授权、加密密钥、宿主 home、Docker socket。不挂载部署主仓，按下方 Git 接入方案准备副本；每窗口默认可写的 `/workspaces/<scope>` 已持久化，不会直接修改部署主仓。
 
 原生命令仍使用 `shell_environment_policy.inherit=none`；仅显式设置固定 PATH、当前窗口 HOME 和 C.UTF-8，避免登录 shell 缺少基本命令路径，同时不把租约或监督令牌继承给命令。逐键 CLI 配置由固定版无推理 smoke 验证接受；环境策略说明见 [官方配置说明](https://learn.chatgpt.com/docs/config-file/config-advanced)。
 
@@ -24,11 +24,19 @@
 
 Gateway 的 `work-transport.mjs` 独占私有代理端口；当前要求每个部署只运行一个 Gateway 工作监督实例。多副本部署不能让各实例争用同一端口或同一 worker scope。
 
+## 项目开发
+
+按环境变量表配置指定 profile 和两仓凭据后，首次新工作轮（含已有窗口）用窗口 UID 并行准备 `dashboard`、`haven`，成功才从临时目录改名。保留现有 Git 目录，不自动拉取或重置。同名占用、符号链接、拉取失败均向模型标注状态。切换窗口前推开发分支，其他窗口按需 fetch，不共享未提交改动。配置停用不会清除已有副本。
+
+项目凭据只传给独立 UID 19000 的 Git 进程及其可信子进程。窗口 Git 通过固定 SSH 适配器和本机 Unix socket 连接，校验双方 UID，由监督进程校验绑定。受信临时裸仓只处理两个固定远端，不加载窗口 Git 配置。接收时只允许单个分支，主分支、非快进和删除通过原生审批通道核对实际目标和对象 ID。更新以原远端版本为条件，失败先 fetch 核对。命令层也可能要求单次确认。分支名限 ASCII 字母数字、下划线开头及点、斜线、连字符。一次最多接收 100 MiB，临时裸仓使用 /tmp 空间。项目依赖在工作目录安装，Python 使用 venv。
+
+单独更新 worker 镜像与部署配置，保留原有网络、配套卷和限权，禁止把令牌带入项目目录。先验证无推理启动、凭据隔离和只读拉取，真实推送、模型验证另行授权。在隔离 Linux 下以 root 运行 `python3 integrations/codex_worker/acceptance/test_projects_linux.py` 使用两个临时上游验收，不连接真实远端。
+
 ## 协议与恢复
 
 `POST /control` 只接受服务端控制令牌；scope 由 Gateway 对可信 profile/session 派生。仅开放 bind、events、close、RPC 白名单和 RPC reply。原生 request id、turn id、item id 分别保留。执行前同步写入 dispatch journal，原生事件追加写入并 fsync；Gateway 使用持久 cursor 去重。
 
-浏览器离开只断开轮询，Dashboard 服务端 monitor 和 Gateway 继续处理原请求。MCP 调用在 Haven 先 CAS claim，再由现有 Dashboard 执行器复查开关与 allow/ask/deny；执行结果未知或服务进程消失后，不重新 claim 或重跑工具。原生审批只允许单次批准，超时或停止后不再接受旧回复。
+浏览器离开只断开轮询，Dashboard 服务端 monitor 和 Gateway 继续处理原请求。MCP 调用在 Haven 先 CAS claim，再由现有 Dashboard 执行器复查开关与 allow/ask/deny；执行结果未知或服务进程消失后，不重新 claim 或重跑工具。Dashboard 依据服务端规则或用户决定向原生审批发送单次结果，授权规则由 Haven 保存，超时或停止后不再接受旧回复。
 
 停止及撤销先取消并等待原派发协程，再确认 worker 清理；已完成和正在保存的旧请求拒绝停止，不得关闭同窗新任务。App Server 正常退出或崩溃均按窗口 UID 清理脱离进程组的后代，反复扫描直到没有存活进程才确认结束。只删除精确 scope 的原生历史及控制日志，保留其他窗口、UID 预留和工作目录。
 

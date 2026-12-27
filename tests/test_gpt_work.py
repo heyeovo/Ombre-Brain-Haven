@@ -122,6 +122,27 @@ class WorkLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.service.http.aclose()
         self.temp.cleanup()
 
+    async def test_grants_persist_scope_expire_and_revoke(self):
+        store = self.service.store
+        row, _ = store.admit('p', command())
+        store.update('p', 'r', row['lease'], state='running')
+        for i, scope in enumerate(['session', 'always']):
+            store.emit('p', 'r', {'message': {'id': i, 'method': 'item/commandExecution/requestApproval'}})
+            store.pending('p', 'r', i, time.time() + 60)
+            grant = {'scope': scope, 'key': str(i) * 64, 'label': 'tool'}
+            reply = dict(action='reply', session_id='s', request_id='r', rpc_id=i, decision='accept', grant=grant)
+            await self.service.control('p', reply)
+            with self.assertRaises(WorkConflict):
+                await self.service.control('p', {**reply, 'grant': {**grant, 'key': 'e'*64}})
+        reopened = GPTWorkStore(store.db_path)
+        self.assertEqual(len(reopened.grants('p', 's')), 2)
+        self.assertEqual(reopened.grants('other', 's'), [])
+        self.assertEqual(reopened.grants('p', 'other'), [grant])
+        result = await self.service.control('p', dict(action='revoke', session_id='s', **grant))
+        self.assertEqual([g['scope'] for g in result['grants']], ['session'])
+        self.state.permanently_delete_conversation_session(profile_id='p', session_id='s')
+        self.assertEqual(reopened.grants('p', 's'), [])
+
     async def test_complete_only_after_haven_save_and_no_second_dispatch(self):
         emitted = False
         async def worker(scope, action, **kw):
@@ -140,6 +161,9 @@ class WorkLifecycleTests(unittest.IsolatedAsyncioTestCase):
         row, _ = self.service.store.admit('p', command(recall_reference='SYNTHETIC_RECALL', mcp_catalog=[]))
         await self.service.run(row, True)
         self.assertEqual(self.service.store.get('p', 's', 'r')['state'], 'saved')
+        for raw in (False, True):
+            turns = self.state.list_conversation_turns_by_session(profile_id='p', session_id='s', include_raw=raw, after_round_id=0)
+            self.assertEqual([t['request_id'] for t in turns], ['r'])
         self.assertEqual(self.service.store.events('p', 'r')[-1]['type'], 'done')
         self.assertEqual(self.state.get_conversation_turn_by_request_id(profile_id='p', request_id='r')['assistant_text'], 'done')
         self.assertEqual(sum(c.kwargs.get('method') == 'turn/start' for c in self.service.worker.await_args_list), 1)

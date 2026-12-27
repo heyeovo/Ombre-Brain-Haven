@@ -4,6 +4,7 @@ Build the image separately, then: python integrations/codex_worker/smoke.py
 Creates/removes only its own uniquely named synthetic container and volumes.
 """
 import json
+import sys
 import secrets
 import subprocess
 import time
@@ -33,9 +34,10 @@ def main():
                '--security-opt', 'no-new-privileges:true', '--pids-limit', '128', '--memory', '1g',
                '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777',
                '-e', 'CODEX_WORK_CONTROL_TOKEN=' + token,
+               '-e', 'CODEX_PROJECT_TOKEN=synthetic-not-a-credential', '-e', 'CODEX_PROJECT_PROFILE=fixture',
                '--mount', f'type=volume,source={volumes[0]},target=/state',
                '--mount', f'type=volume,source={volumes[1]},target=/native',
-               '--mount', f'type=volume,source={volumes[2]},target=/workspaces', 'haven-codex-work')
+               '--mount', f'type=volume,source={volumes[2]},target=/workspaces', sys.argv[1] if len(sys.argv) > 1 else 'haven-codex-work')
 
         def control(body, auth=True):
             source = """let raw=''; for await(const b of process.stdin) raw+=b;
@@ -70,9 +72,14 @@ def main():
             assert result['body']['ok'], result
         # No native turn is ever started in this smoke check.
         control({'scope': scope_a, 'action': 'close'})
+        for project in ('dashboard', 'haven'):
+            docker('exec', '--user', '20000:20000', name, 'git', 'init', '-q', f'/workspaces/{scope_a}/{project}')
         docker('restart', name)
         time.sleep(1)
-        assert control({'scope': scope_a, 'action': 'bind', 'lease': lease, 'proxy_url': 'http://127.0.0.1:9/v1'})['body']['ok']
+        binding = control({'scope': scope_a, 'action': 'bind', 'lease': lease,
+                           'project_profile': 'fixture', 'proxy_url': 'http://127.0.0.1:9/v1'})
+        assert binding['body']['projects'] == {'dashboard': 'existing', 'haven': 'existing'}, binding
+        docker('exec', name, 'sh', '-ec', 'test -x /service/project-ssh && test -x /service/project-askpass && test -x /service/hooks/pre-receive')
         resumed = control({'scope': scope_a, 'action': 'rpc', 'method': 'thread/resume', 'params': {'threadId': thread}})
         assert resumed['body']['ok'], resumed
         verify = """const fs=require('fs'); const home='/native/'+process.argv[1];
@@ -126,7 +133,7 @@ def main():
         assert not config['HostConfig']['PortBindings']
         print(json.dumps({'ok': True, 'version': version, 'real_model_requests': 0,
                           'developer_injection_order_and_restart': True, 'uid_and_supervisor_isolation': True,
-                          'detached_descendants_stopped': True, 'crash_cleanup_and_resume': True, 'native_purge_isolation': True,
+                          'detached_descendants_stopped': True, 'crash_cleanup_and_resume': True, 'native_purge_isolation': True, 'existing_projects_preserved': True,
                           'network': 'none', 'production_mounts': False}))
     finally:
         subprocess.run(['docker', 'rm', '-f', name], capture_output=True)

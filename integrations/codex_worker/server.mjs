@@ -1,5 +1,6 @@
 // Trusted supervisor retains only the capabilities listed in compose; tools have none.
 // No Haven data, SIWC tokens, keys, or Docker socket are available in this container.
+import { projectService } from './projects.mjs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
@@ -10,6 +11,7 @@ const root = process.env.CODEX_WORK_STATE || '/state';
 const secret = process.env.CODEX_WORK_CONTROL_TOKEN;
 if (!secret || secret.length < 32 || process.getuid?.() !== 0) throw new Error('worker_requires_trusted_supervisor');
 const sessions = new Map();
+const projects = projectService(process.env.CODEX_PROJECT_TOKEN, process.env.CODEX_PROJECT_PROFILE);
 const send = (res, status, value) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
 const same = value => { const a = Buffer.from(value || ''); const b = Buffer.from(`Bearer ${secret}`); return a.length === b.length && timingSafeEqual(a, b); };
 await mkdir(root, { recursive: true, mode: 0o700 });
@@ -76,6 +78,7 @@ async function bind(body) {
   const persist = () => atomic(root + '/' + scope + '.json', { seq: state.seq, threadId: state.threadId, turnId: state.turnId });
   let writes = Promise.resolve();
   const event = message => {
+    if (message.method === 'turn/completed') state.inTurn = false;
     const entry = { seq: ++state.seq, message };
     writes = writes.then(async () => {
       const file = await open(root + '/' + scope + '.jsonl', 'a', 0o600);
@@ -84,6 +87,8 @@ async function bind(body) {
     });
     return writes;
   };
+  state.cwd = cwd; state.event = event;
+  state.projects = await projects?.prepare(state, uid, home, body.project_profile);
   const config = {
     model_provider: 'haven_work', 'model_providers.haven_work.name': 'Haven work proxy',
     'model_providers.haven_work.base_url': body.proxy_url,
@@ -118,14 +123,14 @@ async function bind(body) {
   } });
   state.exited = new Promise(resolve => child.once('exit', resolve));
   child.on('exit', () => {
-    state.closed = true;
+    state.closed = true; state.gitClose?.();
     // Keep the binding until all same-UID descendants are gone, including detached shells.
     state.cleanup = terminate(state).then(async () => {
       await event({ method: 'worker/exited', params: {} });
       if (sessions.get(scope) === state) sessions.delete(scope);
     });
   });
-  state.cwd = cwd; state.event = event; state.flush = () => writes;
+  state.flush = () => writes;
   sessions.set(scope, state);
   try {
     await state.app.rpc('initialize', { clientInfo: { name: 'haven-work', version: '1.0.0' }, capabilities: { experimentalApi: true } });
@@ -168,11 +173,16 @@ async function handle(req, res) {
     return send(res, 200, { ok: true });
   }
   if (!state) throw new Error('worker_not_bound');
-  if (b.action === 'bind') return send(res, 200, { ok: true, cwd: state.cwd });
+  if (b.action === 'bind') return send(res, 200, { ok: true, cwd: state.cwd, projects: state.projects });
+  if (b.action === 'reply' && String(b.rpc_id).startsWith('git:')) {
+    state.gitReply?.(b.rpc_id, b.result);
+    return send(res, 200, { ok: true });
+  }
   if (b.action === 'reply') { state.app.send({ id: b.rpc_id, result: b.result }); return send(res, 200, { ok: true }); }
   if (b.action !== 'rpc' || !allowed.has(b.method)) throw new Error('invalid_worker_operation');
   // Durable dispatch marker is committed BEFORE sending turn/start. Never automatically retry it.
   if (b.method === 'turn/start') await state.event({ method: 'worker/dispatch', params: { requestId: b.request_id } });
+  if (b.method === 'turn/start') state.inTurn = true;
   const params = { ...b.params };
   if (['thread/start', 'thread/resume'].includes(b.method)) {
     params.cwd = state.cwd; params.approvalPolicy = 'untrusted'; params.sandbox = 'danger-full-access';

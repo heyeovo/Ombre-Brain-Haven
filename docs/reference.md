@@ -35,8 +35,8 @@ OMBRE_TRANSPORT=streamable-http python server.py
 | 文件 | 职责 |
 |------|------|
 | `outlook_store.py` | 个人 Outlook 设备码授权、串行刷新、Graph 日历/To Do、言之资源缓存和短码映射；独立 `state_dir/outlook.sqlite` |
-| `gpt_work.py` / `gpt_work_store.py` | 独立 Codex 工作请求、原生线程映射、profile/session 租约、事件/审批日志、幂等与保存/恢复；不重跑未知派发 |
-| `integrations/codex_worker/` | 固定 App Server 的独立容器、按窗口 UID 隔离、私有控制接口、原生历史与工作目录持久卷；部署边界见该目录 README |
+| `gpt_work.py` / `gpt_work_store.py` | 独立 Codex 工作请求、工作授权、原生线程映射、profile/session 租约、事件/审批日志、幂等与保存/恢复；不重跑未知派发 |
+| `integrations/codex_worker/` | 固定 App Server 的独立容器、projects.mjs / projects.py 项目副本与 Git 中转、按窗口 UID 隔离、私有控制接口、原生历史与工作目录持久卷；部署边界见该目录 README |
 | `gpt_subscription.py` | Gateway 的 GPT 订阅文字、公开思考摘要、多轮多图与工具续接传输：profile 隔离的 Node 私有管道、活跃 request_id 去重、取消与停止收尾、错误分类；MCP 由 Dashboard 执行 |
 | `gpt_ws_workers.py` | GPT聊天与主动唤醒共用的有界WS全量worker池；可信窗口身份隔离、稳定会话标识、跨命令关联、空闲回收和取消/退出清理；配置唯一维护在ENV_VARS.md |
 | `gpt_subscription_proxy.py` | Brain 的 GPT 对外入口：认证后通过既有内部地址转发至独立 Gateway，保留流式/取消语义；不持有授权或创建第二个 GPT 服务 |
@@ -660,9 +660,11 @@ grep -oE "@mcp\.custom_route\(\"[^\"]*\"" server.py
 
 工作受理前拒绝无法编码为 UTF-8 的损坏文字，不建立无法发送/保存的请求。原生审批提供 `availableDecisions` 时只发送其允许的单次决策；只提供 cancel 的命令提示将用户拒绝映射为 cancel，不扩大为会话或永久权限。
 
-`POST /gateway/api/gpt-subscription/work`（Brain 转发到同一个 Gateway）接受 start/status/reply/stop/tool-claim/tool-result；profile 来自既有 Gateway 鉴权上下文，浏览器不能传 proxy、worker scope 或真实授权。普通 responses 路径继续拒绝 work。窗口仍为 `engine=gpt_subscription, mode=work`，内部事件/聊天 raw 明确标记 `runtime=codex_app_server`。不接后台工作和工作唤醒。
+`POST /gateway/api/gpt-subscription/work`（Brain 转发到同一个 Gateway）接受 start/status/reply/stop/tool-claim/tool-result/grants/revoke；profile 来自既有 Gateway 鉴权上下文，浏览器不能传 proxy、worker scope 或真实授权。普通 responses 路径继续拒绝 work。窗口仍为 `engine=gpt_subscription, mode=work`，内部事件/聊天 raw 明确标记 `runtime=codex_app_server`。不接后台工作和工作唤醒。
 
-Haven 新增 `gpt_work_threads/requests/events/replies` 四表，迁移可重入；请求 ID 同 profile 永久幂等，fingerprint 冲突拒绝，同窗与普通 GPT 准入互斥。native thread/rollout 保存在 worker 专用卷，Haven 只保存映射和控制事实；唯一用户可见聊天仍严格写入 conversation_turns。已登记原生工作窗口不能原位切引擎或模式。
+工作状态携带服务端推导的 workspace_root 和待审批使用的 grants。reply 可在同一事务保存规则，grants 列出当前窗口及同 profile 长期授权，revoke 精确撤销。原生单次决定与 Dashboard 规则分离。正式历史查询无论是否包含 raw 均返回 request_id（旧记录为空字符串），供客户端恢复与解锁。
+
+Haven 使用 `gpt_work_threads/requests/events/replies/grants` 五表，授权按 profile、session（空串为该 profile 全局）及规则键隔离，永久删除窗口时清理该窗规则，迁移可重入；请求 ID 同 profile 永久幂等，fingerprint 冲突拒绝，同窗与普通 GPT 准入互斥。native thread/rollout 保存在 worker 专用卷，Haven 只保存映射和控制事实；唯一用户可见聊天仍严格写入 conversation_turns。已登记原生工作窗口不能原位切引擎或模式。
 
 每个新请求（含连续下一轮）先关闭旧原生进程、重新绑定授权租约；已有映射走 thread/resume，再 turn/start。仅查询进行中请求不重新派发。同轮工具续接共享 CacheGate，跨轮从同 profile/session 的已完成非预热推理数恢复热缓存保护。只有预热时保留证据，生成用量仍为未知。原生 declined 工具保存为拒绝错误。
 

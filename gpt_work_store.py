@@ -15,6 +15,9 @@ def delete_work_records(db, profile, session):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='gpt_work_requests'").fetchone():
         return {}
     counts = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='gpt_work_grants'").fetchone():
+        counts['gpt_work_grants'] = db.execute('DELETE FROM gpt_work_grants WHERE profile_id=? AND session_id=?',
+                                               (profile, session)).rowcount
     for table in ['gpt_work_events', 'gpt_work_replies']:
         counts[table] = db.execute(f'DELETE FROM {table} WHERE profile_id=? AND request_id IN (SELECT request_id FROM gpt_work_requests WHERE profile_id=? AND session_id=?)', (profile, profile, session)).rowcount
     for table in ['gpt_work_requests', 'gpt_work_threads']:
@@ -46,6 +49,9 @@ class GPTWorkStore:
                 profile_id TEXT NOT NULL, request_id TEXT NOT NULL, rpc_id TEXT NOT NULL,
                 state TEXT NOT NULL, response_json TEXT, expires_at REAL NOT NULL,
                 PRIMARY KEY(profile_id, request_id, rpc_id))''')
+            db.execute('''CREATE TABLE IF NOT EXISTS gpt_work_grants (
+                profile_id TEXT NOT NULL, session_id TEXT NOT NULL, grant_key TEXT NOT NULL, label TEXT NOT NULL,
+                PRIMARY KEY(profile_id, session_id, grant_key))''')
             columns = {r[1] for r in db.execute('PRAGMA table_info(gpt_work_requests)')}
             if 'worker_seq' not in columns:
                 db.execute('ALTER TABLE gpt_work_requests ADD COLUMN worker_seq INTEGER NOT NULL DEFAULT 0')
@@ -162,7 +168,19 @@ class GPTWorkStore:
         with self.connect() as db:
             db.execute('INSERT OR IGNORE INTO gpt_work_replies VALUES(?,?,?,\'pending\',NULL,?)', (profile, request, json.dumps(rpc), expires))
 
-    def reply(self, profile, request, rpc, response=None):
+    def grants(self, profile, session):
+        # An empty session denotes a profile-wide grant. Real session IDs are nonempty.
+        with self.connect() as db:
+            return [{'key': r['grant_key'], 'label': r['label'], 'scope': 'session' if r['session_id'] else 'always'}
+                    for r in db.execute("SELECT * FROM gpt_work_grants WHERE profile_id=? AND session_id IN ('',?) ORDER BY label",
+                                        (profile, session))]
+
+    def remove_grant(self, profile, session, key):
+        with self.connect() as db:
+            db.execute('DELETE FROM gpt_work_grants WHERE profile_id=? AND session_id=? AND grant_key=?',
+                       (profile, session, key))
+
+    def reply(self, profile, request, rpc, response=None, grant=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             key = (profile, request, json.dumps(rpc))
@@ -173,6 +191,13 @@ class GPTWorkStore:
                 if row['state'] != 'pending' or row['expires_at'] <= time.time():
                     raise WorkConflict('approval_expired')
                 db.execute("UPDATE gpt_work_replies SET state='answered',response_json=? WHERE profile_id=? AND request_id=? AND rpc_id=?", (json.dumps(response), *key))
+                if grant:
+                    target = db.execute('SELECT session_id FROM gpt_work_requests WHERE profile_id=? AND request_id=?',
+                                        (profile, request)).fetchone()
+                    if not target or response.get('decision') != 'accept':
+                        raise WorkConflict('invalid_grant')
+                    db.execute('INSERT OR REPLACE INTO gpt_work_grants VALUES(?,?,?,?)',
+                               (profile, target[0] if grant['scope'] == 'session' else '', grant['key'], grant['label']))
                 return response
             return json.loads(row['response_json']) if row['state'] == 'answered' and row['response_json'] else None
 
